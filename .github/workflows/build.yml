@@ -32,7 +32,7 @@ jobs:
           android {
               namespace 'com.rayyan.jarvis'
               compileSdk 34
-              defaultConfig { applicationId 'com.rayyan.jarvis'; minSdk 26; targetSdk 34; versionCode 28; versionName '3.7' }
+              defaultConfig { applicationId 'com.rayyan.jarvis'; minSdk 26; targetSdk 34; versionCode 31; versionName '4.0' }
               compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
           }
           tasks.withType(JavaCompile) { options.encoding = 'UTF-8' }
@@ -48,9 +48,6 @@ jobs:
               <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
               <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
               <uses-permission android:name="android.permission.WAKE_LOCK"/>
-              <uses-permission android:name="android.permission.READ_PHONE_STATE"/>
-              <uses-permission android:name="android.permission.READ_CALL_LOG"/>
-              <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS"/>
               <queries>
                   <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
                   <package android:name="com.whatsapp.w4b"/>
@@ -62,9 +59,6 @@ jobs:
                       <intent-filter><action android:name="android.intent.action.ASSIST"/><category android:name="android.intent.category.DEFAULT"/></intent-filter>
                       <intent-filter><action android:name="android.intent.action.VOICE_COMMAND"/><category android:name="android.intent.category.DEFAULT"/></intent-filter>
                   </activity>
-                  <receiver android:name=".CallReceiver" android:exported="true">
-                      <intent-filter><action android:name="android.intent.action.PHONE_STATE"/></intent-filter>
-                  </receiver>
                   <service android:name=".JarvisService" android:permission="android.permission.BIND_VOICE_INTERACTION" android:exported="true">
                       <meta-data android:name="android.voice_interaction" android:resource="@xml/interaction_service"/>
                       <intent-filter><action android:name="android.service.voice.VoiceInteractionService"/></intent-filter>
@@ -178,6 +172,7 @@ jobs:
                   });
                   sp = getSharedPreferences("j", 0);
                   pendingAssist = isAssist(getIntent());
+                  handleWa(getIntent());
                   String u = sp.getString("u", "");
                   if (u.isEmpty()) ask(); else w.loadUrl(u);
               }
@@ -188,12 +183,29 @@ jobs:
                   return Intent.ACTION_ASSIST.equals(a) || Intent.ACTION_VOICE_COMMAND.equals(a) || i.getBooleanExtra("assist", false);
               }
 
+              void handleWa(Intent i) {
+                  if (i == null) return;
+                  String n = i.getStringExtra("wa_num");
+                  if (n == null || n.isEmpty()) return;
+                  String t = i.getStringExtra("wa_text");
+                  i.removeExtra("wa_num");
+                  String pk = waPkg();
+                  if (pk == null) return;
+                  JarvisAccess.arm("send");
+                  try {
+                      Intent w = new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + n + "?text=" + URLEncoder.encode(t == null ? "" : t, "UTF-8")));
+                      w.setPackage(pk);
+                      go(w);
+                  } catch (Exception e) { }
+              }
+
               void assistJs() { js("if(window.onAssist){window.onAssist();}"); }
 
               @Override
               protected void onNewIntent(Intent i) {
                   super.onNewIntent(i);
                   setIntent(i);
+                  handleWa(i);
                   if (isAssist(i)) { if (pageReady) assistJs(); else pendingAssist = true; }
               }
 
@@ -730,21 +742,6 @@ jobs:
                           } catch (Exception e) { JarvisAccess.voice = null; toast("Phone unlock nahi ho saka"); }
                       });
                   }
-                  @JavascriptInterface public void setSecretary(boolean on, String names, String me, String b64, int rate) {
-                      getSharedPreferences("jarvis_sec", 0).edit()
-                          .putBoolean("on", on)
-                          .putString("names", names == null ? "" : names)
-                          .putString("me", me == null ? "" : me)
-                          .putString("audio", b64 == null ? "" : b64)
-                          .putInt("rate", rate).apply();
-                      if (on) {
-                          runOnUiThread(() -> {
-                              try {
-                                  requestPermissions(new String[]{Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.READ_CONTACTS}, 3);
-                              } catch (Exception e) { }
-                          });
-                      }
-                  }
                   @JavascriptInterface public void saveAccess(String names, String me, String b64, int rate) {
                       getSharedPreferences("jarvis_sec", 0).edit()
                           .putString("names", names == null ? "" : names)
@@ -754,21 +751,15 @@ jobs:
                   }
                   @JavascriptInterface public boolean accessSaved() {
                       android.content.SharedPreferences p = getSharedPreferences("jarvis_sec", 0);
-                      return !p.getString("names", "").isEmpty() && !p.getString("audio", "").isEmpty();
+                      return !p.getString("names", "").isEmpty() && !p.getString("me", "").isEmpty();
                   }
                   @JavascriptInterface public boolean accessOn() {
                       return getSharedPreferences("jarvis_sec", 0).getBoolean("on", false);
                   }
                   @JavascriptInterface public void setAccessMode(boolean on) {
                       getSharedPreferences("jarvis_sec", 0).edit().putBoolean("on", on).apply();
-                      if (on) {
-                          runOnUiThread(() -> {
-                              try {
-                                  requestPermissions(new String[]{Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.READ_CONTACTS}, 3);
-                              } catch (Exception e) { }
-                          });
-                      }
                   }
+
                   @JavascriptInterface public void panel(String name) {
                       if (name.equals("bluetooth")) go(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
                       else if (name.equals("wifi")) go(new Intent(Settings.Panel.ACTION_WIFI));
@@ -819,8 +810,14 @@ jobs:
                   super.onShow(args, showFlags);
                   try { Toast.makeText(getContext(), "Jarvis assistant ko bulaya gaya", Toast.LENGTH_SHORT).show(); } catch (Exception ex) { }
                   Intent i = new Intent(getContext(), MainActivity.class);
-                  i.setAction(Intent.ACTION_ASSIST);
-                  i.putExtra("assist", true);
+                  String wn = args == null ? null : args.getString("wa_num");
+                  if (wn != null) {
+                      i.putExtra("wa_num", wn);
+                      i.putExtra("wa_text", args.getString("wa_text"));
+                  } else {
+                      i.setAction(Intent.ACTION_ASSIST);
+                      i.putExtra("assist", true);
+                  }
                   try {
                       startAssistantActivity(i);
                       return;
@@ -860,6 +857,8 @@ jobs:
           import android.widget.Toast;
           import java.util.List;
           import java.util.ArrayList;
+          import android.database.Cursor;
+          import android.provider.ContactsContract;
           import android.telecom.TelecomManager;
           import android.util.Base64;
           import android.content.SharedPreferences;
@@ -987,6 +986,13 @@ jobs:
                           KeyguardManager km = (KeyguardManager) c.getSystemService(Context.KEYGUARD_SERVICE);
                           if (!km.isKeyguardLocked()) {
                               unlocking = false;
+                              if (afterUnlock != null) {
+                                  final Runnable ar = afterUnlock;
+                                  afterUnlock = null;
+                                  voice = null;
+                                  H.postDelayed(ar, 700);
+                                  return;
+                              }
                               long dur = 2500;
                               if (voice != null && voiceRate >= 8000) dur = Math.min(7000L, (voice.length / 2L) * 1000L / voiceRate);
                               sayVoice(100);
@@ -996,6 +1002,7 @@ jobs:
                           if (System.currentTimeMillis() > unlockUntil) {
                               unlocking = false;
                               voice = null;
+                              if (afterUnlock != null) { afterUnlock = null; waState = 0; }
                               if (inst != null) Toast.makeText(inst, "Jarvis: phone unlock nahi ho saka. Code ya Accessibility check karein.", Toast.LENGTH_LONG).show();
                               return;
                           }
@@ -1241,100 +1248,17 @@ jobs:
                   } catch (Exception e) { }
               }
 
-              static volatile boolean answering = false;
-              static volatile boolean secCall = false;
-              static volatile int agen = 0;
-              static volatile int sgen = 0;
-              static long aStart = 0;
-              static boolean telecomTried = false;
-              static int oldVol = -1;
+              static volatile int waState = 0;
+              static volatile int wgen = 0;
+              static long waStart = 0;
+              static long lastWaScan = 0;
+              static String waHit = "";
+              static boolean waActed = false;
+              static Runnable afterUnlock = null;
 
-              public static void armAnswer(final Context c) {
-                  answering = true;
-                  telecomTried = false;
-                  aStart = System.currentTimeMillis();
-                  wake(c, 40000);
-                  final int g = ++agen;
-                  H.postDelayed(new Runnable() {
-                      public void run() {
-                          if (g != agen || !answering) return;
-                          long now = System.currentTimeMillis();
-                          if (now - aStart > 25000) { answering = false; return; }
-                          boolean ok = false;
-                          if (inst != null) ok = inst.clickCallBtn(new String[]{"answer", "accept"});
-                          if (!ok && !telecomTried && now - aStart > 1500) {
-                              telecomTried = true;
-                              try { ((TelecomManager) c.getSystemService(Context.TELECOM_SERVICE)).acceptRingingCall(); } catch (Exception e) { }
-                          }
-                          H.postDelayed(this, 400);
-                      }
-                  }, 300);
-              }
-
-              public static void onCallAnswered(final Context c) {
-                  answering = false;
-                  ++agen;
-                  secCall = true;
-                  final int g2 = ++sgen;
-                  H.postDelayed(new Runnable() {
-                      public void run() {
-                          if (g2 != sgen || !secCall) return;
-                          SharedPreferences sp = c.getSharedPreferences("jarvis_sec", 0);
-                          String b = sp.getString("audio", "");
-                          int rate = sp.getInt("rate", 24000);
-                          try {
-                              AudioManager am = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
-                              am.setSpeakerphoneOn(true);
-                              if (oldVol < 0) oldVol = am.getStreamVolume(AudioManager.STREAM_MUSIC);
-                              am.setStreamVolume(AudioManager.STREAM_MUSIC, (int) (am.getStreamMaxVolume(AudioManager.STREAM_MUSIC) * 0.6), 0);
-                          } catch (Exception e) { }
-                          long dur = 3000;
-                          if (!b.isEmpty()) {
-                              byte[] pcm = Base64.decode(b, Base64.DEFAULT);
-                              dur = (pcm.length / 2L) * 1000L / Math.max(8000, rate);
-                              playPcm(pcm, rate, false);
-                          }
-                          H.postDelayed(new Runnable() {
-                              public void run() {
-                                  if (g2 != sgen || !secCall) return;
-                                  boolean ok = false;
-                                  if (inst != null) ok = inst.clickCallBtn(new String[]{"end call", "hang up", "end"});
-                                  if (!ok) {
-                                      try { ((TelecomManager) c.getSystemService(Context.TELECOM_SERVICE)).endCall(); } catch (Exception e) { }
-                                  }
-                              }
-                          }, dur + 900);
-                      }
-                  }, 2000);
-              }
-
-              public static void endSecretary(Context c) {
-                  answering = false;
-                  secCall = false;
-                  ++agen;
-                  ++sgen;
-                  try {
-                      AudioManager am = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
-                      am.setSpeakerphoneOn(false);
-                      if (oldVol >= 0) am.setStreamVolume(AudioManager.STREAM_MUSIC, oldVol, 0);
-                  } catch (Exception e) { }
-                  oldVol = -1;
-              }
-
-              boolean clickCallBtn(String[] words) {
-                  try {
-                      List<AccessibilityWindowInfo> ws = getWindows();
-                      if (ws == null) return false;
-                      for (AccessibilityWindowInfo w : ws) {
-                          AccessibilityNodeInfo r = w.getRoot();
-                          if (r == null || r.getPackageName() == null) continue;
-                          String p = r.getPackageName().toString().toLowerCase();
-                          if (!(p.contains("dialer") || p.contains("incallui") || p.contains("telecom"))) continue;
-                          AccessibilityNodeInfo n = findExactLabel(r, words);
-                          if (n != null && click(n)) return true;
-                      }
-                  } catch (Exception e) { }
-                  return false;
+              static String norm(String s) {
+                  if (s == null) return "";
+                  return s.toLowerCase().replaceAll("[^a-z0-9\\u0900-\\u097f\\u0600-\\u06ff]", "").replaceAll("(.)\\1+", "$1");
               }
 
               AccessibilityNodeInfo findExactLabel(AccessibilityNodeInfo n, String[] words) {
@@ -1350,11 +1274,6 @@ jobs:
                   return null;
               }
 
-              static volatile int waState = 0;
-              static volatile int wgen = 0;
-              static long waStart = 0;
-              static long lastWaScan = 0;
-
               void waEvent(AccessibilityEvent e) {
                   if (waState != 0) return;
                   CharSequence pk = e.getPackageName();
@@ -1366,22 +1285,34 @@ jobs:
                   long now = System.currentTimeMillis();
                   if (now - lastWaScan < 600) return;
                   lastWaScan = now;
-                  if (!waIncoming(sp.getString("names", ""))) return;
+                  String hit = waIncoming(sp.getString("names", ""));
+                  if (hit == null) return;
                   waState = 1;
                   waStart = now;
-                  wake(this, 40000);
+                  waActed = false;
+                  waHit = hit;
                   final int g = ++wgen;
                   H.postDelayed(new Runnable() {
                       public void run() {
                           if (g != wgen || waState != 1) return;
-                          if (System.currentTimeMillis() - waStart > 25000) { waState = 0; return; }
+                          if (System.currentTimeMillis() - waStart > 12000) { waState = 0; return; }
                           if (inst != null) {
-                              if (inst.waConnected()) { waState = 2; inst.waConnectedFlow(g); return; }
-                              inst.waAcceptStep();
+                              if (inst.waDecline()) {
+                                  waActed = true;
+                              } else if (waActed) {
+                                  waState = 2;
+                                  H.postDelayed(new Runnable() { public void run() { if (g == wgen && inst != null) inst.waSendFlow(); } }, 1200);
+                                  return;
+                              }
                           }
                           H.postDelayed(this, 700);
                       }
-                  }, 300);
+                  }, 150);
+              }
+
+              boolean isIncomingTx(List<String> tx) {
+                  if (tx.contains("end") || tx.contains("speaker")) return false;
+                  return tx.contains("swipe up to accept") || (tx.contains("decline") && tx.contains("message")) || (tx.contains("incoming voice call") && tx.contains("answer"));
               }
 
               boolean isWaWin(AccessibilityNodeInfo r) {
@@ -1398,123 +1329,123 @@ jobs:
                   for (int i = 0; i < n.getChildCount(); i++) collectTexts(n.getChild(i), out);
               }
 
-              boolean waIncoming(String names) {
+              String waIncoming(String names) {
                   try {
                       List<AccessibilityWindowInfo> ws = getWindows();
-                      if (ws == null) return false;
+                      if (ws == null) return null;
                       for (AccessibilityWindowInfo w : ws) {
                           AccessibilityNodeInfo r = w.getRoot();
                           if (!isWaWin(r)) continue;
                           List<String> tx = new ArrayList<>();
                           collectTexts(r, tx);
-                          boolean full = tx.contains("swipe up to accept");
-                          boolean head = tx.contains("incoming voice call") && tx.contains("answer");
-                          if (!full && !head) continue;
+                          if (!isIncomingTx(tx)) continue;
                           for (String t : tx) {
-                              String nt = CallReceiver.norm(t);
+                              String nt = norm(t);
                               if (nt.isEmpty()) continue;
                               for (String x : names.split("[,\\n\\u060c]")) {
-                                  String n = CallReceiver.norm(x);
+                                  String n = norm(x);
                                   if (n.isEmpty()) continue;
-                                  if (nt.equals(n) || (n.length() >= 4 && nt.startsWith(n) && nt.length() <= n.length() + 8)) return true;
+                                  if (nt.equals(n) || (n.length() >= 4 && nt.startsWith(n) && nt.length() <= n.length() + 8)) return x.trim();
                               }
                           }
                       }
                   } catch (Exception e) { }
-                  return false;
+                  return null;
               }
 
-              void waAcceptStep() {
+              boolean waDecline() {
                   try {
                       List<AccessibilityWindowInfo> ws = getWindows();
-                      if (ws == null) return;
-                      boolean full = false;
+                      if (ws == null) return false;
                       for (AccessibilityWindowInfo w : ws) {
                           AccessibilityNodeInfo r = w.getRoot();
                           if (!isWaWin(r)) continue;
-                          AccessibilityNodeInfo a = findExactLabel(r, new String[]{"answer"});
-                          if (a != null && click(a)) return;
                           List<String> tx = new ArrayList<>();
                           collectTexts(r, tx);
-                          if (tx.contains("swipe up to accept")) full = true;
-                      }
-                      if (full) {
+                          if (!isIncomingTx(tx)) continue;
+                          boolean head = tx.contains("incoming voice call") && tx.contains("answer");
+                          if (head) {
+                              AccessibilityNodeInfo d = findExactLabel(r, new String[]{"decline"});
+                              if (d != null && click(d)) return true;
+                              continue;
+                          }
+                          if (!(r.getPackageName().toString().startsWith("com.whatsapp"))) continue;
                           android.util.DisplayMetrics m = getResources().getDisplayMetrics();
                           Path p = new Path();
-                          p.moveTo(m.widthPixels * 0.5f, m.heightPixels * 0.89f);
-                          p.lineTo(m.widthPixels * 0.5f, m.heightPixels * 0.50f);
+                          p.moveTo(m.widthPixels * 0.167f, m.heightPixels * 0.895f);
+                          p.lineTo(m.widthPixels * 0.167f, m.heightPixels * 0.55f);
                           dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(p, 0, 350)).build(), null, null);
-                      }
-                  } catch (Exception e) { }
-              }
-
-              boolean waConnected() {
-                  try {
-                      List<AccessibilityWindowInfo> ws = getWindows();
-                      if (ws == null) return false;
-                      for (AccessibilityWindowInfo w : ws) {
-                          AccessibilityNodeInfo r = w.getRoot();
-                          if (r == null || r.getPackageName() == null || !r.getPackageName().toString().startsWith("com.whatsapp")) continue;
-                          if (findExactLabel(r, new String[]{"end"}) != null && findExactLabel(r, new String[]{"speaker"}) != null) return true;
+                          return true;
                       }
                   } catch (Exception e) { }
                   return false;
               }
 
-              boolean waClick(String[] words) {
+              static String numberFor(Context c, String entry) {
+                  String want = norm(entry);
+                  String best = null;
                   try {
-                      List<AccessibilityWindowInfo> ws = getWindows();
-                      if (ws == null) return false;
-                      for (AccessibilityWindowInfo w : ws) {
-                          AccessibilityNodeInfo r = w.getRoot();
-                          if (r == null || r.getPackageName() == null || !r.getPackageName().toString().startsWith("com.whatsapp")) continue;
-                          AccessibilityNodeInfo n = findExactLabel(r, words);
-                          if (n != null && click(n)) return true;
-                      }
-                  } catch (Exception e) { }
-                  return false;
-              }
-
-              void waConnectedFlow(final int g) {
-                  final Context c = this;
-                  H.postDelayed(new Runnable() {
-                      public void run() {
-                          if (g != wgen || waState != 2) return;
-                          SharedPreferences sp = c.getSharedPreferences("jarvis_sec", 0);
-                          String b = sp.getString("audio", "");
-                          int rate = sp.getInt("rate", 24000);
-                          try {
-                              AudioManager am = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
-                              if (oldVol < 0) oldVol = am.getStreamVolume(AudioManager.STREAM_MUSIC);
-                              am.setStreamVolume(AudioManager.STREAM_MUSIC, (int) (am.getStreamMaxVolume(AudioManager.STREAM_MUSIC) * 0.6), 0);
-                              if (!waClick(new String[]{"speaker"})) am.setSpeakerphoneOn(true);
-                          } catch (Exception e) { }
-                          H.postDelayed(new Runnable() {
-                              public void run() {
-                                  if (g != wgen || waState != 2) return;
-                                  long dur = 3000;
-                                  if (!b.isEmpty()) {
-                                      byte[] pcm = Base64.decode(b, Base64.DEFAULT);
-                                      dur = (pcm.length / 2L) * 1000L / Math.max(8000, rate);
-                                      playPcm(pcm, rate, false);
-                                  }
-                                  H.postDelayed(new Runnable() {
-                                      public void run() {
-                                          if (g != wgen || waState != 2) return;
-                                          waClick(new String[]{"end"});
-                                          H.postDelayed(new Runnable() {
-                                              public void run() {
-                                                  if (g != wgen) return;
-                                                  waState = 0;
-                                                  endSecretary(c);
-                                              }
-                                          }, 6000);
-                                      }
-                                  }, dur + 900);
+                      Cursor cur = c.getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, new String[]{ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER}, null, null, null);
+                      if (cur != null) {
+                          while (cur.moveToNext()) {
+                              String nm = norm(cur.getString(0));
+                              if (nm.equals(want) || (want.length() >= 4 && nm.startsWith(want))) {
+                                  best = cur.getString(1);
+                                  if (nm.equals(want)) break;
                               }
-                          }, 600);
+                          }
+                          cur.close();
                       }
-                  }, 2000);
+                  } catch (Exception e) { }
+                  if (best == null) return null;
+                  best = best.replaceAll("[^0-9]", "");
+                  if (best.startsWith("0")) best = "92" + best.substring(1);
+                  return best.isEmpty() ? null : best;
+              }
+
+              void waSendFlow() {
+                  final Context c = this;
+                  SharedPreferences sp = getSharedPreferences("jarvis_sec", 0);
+                  final String num = numberFor(c, waHit);
+                  String me = sp.getString("me", "Rayyan");
+                  final String text = me + " so raha hai.";
+                  if (num == null) {
+                      Toast.makeText(c, "Jarvis: " + waHit + " ka number nahi mila", Toast.LENGTH_LONG).show();
+                      waState = 0;
+                      return;
+                  }
+                  final Runnable send = new Runnable() {
+                      public void run() {
+                          try {
+                              Bundle b = new Bundle();
+                              b.putString("wa_num", num);
+                              b.putString("wa_text", text);
+                              if (JarvisService.inst != null) {
+                                  JarvisService.inst.showSession(b, VoiceInteractionSession.SHOW_WITH_ASSIST);
+                              } else {
+                                  String pk = getPackageManager().getLaunchIntentForPackage("com.whatsapp.w4b") != null ? "com.whatsapp.w4b" : "com.whatsapp";
+                                  arm("send");
+                                  Intent i = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://wa.me/" + num + "?text=" + java.net.URLEncoder.encode(text, "UTF-8")));
+                                  i.setPackage(pk);
+                                  i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                  startActivity(i);
+                              }
+                          } catch (Exception e) { }
+                          H.postDelayed(new Runnable() { public void run() { waState = 0; } }, 15000);
+                      }
+                  };
+                  KeyguardManager km = (KeyguardManager) c.getSystemService(Context.KEYGUARD_SERVICE);
+                  if (km.isKeyguardLocked()) {
+                      if (UnlockStore.get(c) == null) {
+                          Toast.makeText(c, "Jarvis: message ke liye phone unlock code chahiye", Toast.LENGTH_LONG).show();
+                          waState = 0;
+                          return;
+                      }
+                      afterUnlock = send;
+                      armUnlock(c);
+                  } else {
+                      send.run();
+                  }
               }
 
               @Override
@@ -1664,77 +1595,6 @@ jobs:
 
               @Override
               public void onInterrupt() { }
-          }
-          JARVISEOF
-          cat > app/src/main/java/com/rayyan/jarvis/CallReceiver.java <<'JARVISEOF'
-          package com.rayyan.jarvis;
-
-          import android.content.BroadcastReceiver;
-          import android.content.Context;
-          import android.content.Intent;
-          import android.content.SharedPreferences;
-          import android.database.Cursor;
-          import android.net.Uri;
-          import android.provider.ContactsContract;
-          import android.telephony.TelephonyManager;
-
-          public class CallReceiver extends BroadcastReceiver {
-              static boolean mine = false;
-              static boolean answered = false;
-              static String handled = "";
-
-              static String norm(String s) {
-                  if (s == null) return "";
-                  return s.toLowerCase().replaceAll("[^a-z0-9\\u0900-\\u097f\\u0600-\\u06ff]", "").replaceAll("(.)\\1+", "$1");
-              }
-
-              static boolean allowed(Context c, String num, String names) {
-                  String cn = "";
-                  try {
-                      Uri u = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(num));
-                      Cursor cur = c.getContentResolver().query(u, new String[]{ContactsContract.PhoneLookup.DISPLAY_NAME}, null, null, null);
-                      if (cur != null) {
-                          if (cur.moveToFirst()) cn = norm(cur.getString(0));
-                          cur.close();
-                      }
-                  } catch (Exception e) { }
-                  if (cn.isEmpty()) return false;
-                  for (String x : names.split("[,\\n\\u060c]")) {
-                      String n = norm(x);
-                      if (n.isEmpty()) continue;
-                      if (cn.equals(n) || (n.length() >= 4 && cn.startsWith(n))) return true;
-                  }
-                  return false;
-              }
-
-              @Override
-              public void onReceive(Context c, Intent i) {
-                  if (!TelephonyManager.ACTION_PHONE_STATE_CHANGED.equals(i.getAction())) return;
-                  String st = i.getStringExtra(TelephonyManager.EXTRA_STATE);
-                  SharedPreferences sp = c.getSharedPreferences("jarvis_sec", 0);
-                  if (TelephonyManager.EXTRA_STATE_IDLE.equals(st)) {
-                      boolean was = mine;
-                      mine = false; answered = false; handled = "";
-                      if (was || JarvisAccess.secCall) JarvisAccess.endSecretary(c);
-                      return;
-                  }
-                  if (!sp.getBoolean("on", false)) return;
-                  String num = i.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER);
-                  if (TelephonyManager.EXTRA_STATE_RINGING.equals(st)) {
-                      if (num != null && !mine && !num.equals(handled)) {
-                          handled = num;
-                          if (allowed(c, num, sp.getString("names", ""))) {
-                              mine = true;
-                              JarvisAccess.armAnswer(c);
-                          }
-                      }
-                  } else if (TelephonyManager.EXTRA_STATE_OFFHOOK.equals(st)) {
-                      if (mine && !answered) {
-                          answered = true;
-                          JarvisAccess.onCallAnswered(c);
-                      }
-                  }
-              }
           }
           JARVISEOF
           cat > app/src/main/java/com/rayyan/jarvis/UnlockStore.java <<'JARVISEOF'
@@ -2636,7 +2496,7 @@ jobs:
               android:canRetrieveWindowContent="true"
               android:notificationTimeout="100"
               android:canPerformGestures="true"
-              android:packageNames="com.whatsapp.w4b,com.whatsapp,com.android.systemui,com.google.android.apps.nexuslauncher,com.android.launcher3,com.google.android.dialer,com.android.incallui,com.android.dialer"
+              android:packageNames="com.whatsapp.w4b,com.whatsapp,com.android.systemui,com.google.android.apps.nexuslauncher,com.android.launcher3"
               android:description="@string/access_desc" />
           JARVISEOF
           cat > app/src/main/res/values/strings.xml <<'JARVISEOF'
