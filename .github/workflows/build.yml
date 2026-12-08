@@ -32,7 +32,7 @@ jobs:
           android {
               namespace 'com.rayyan.jarvis'
               compileSdk 34
-              defaultConfig { applicationId 'com.rayyan.jarvis'; minSdk 26; targetSdk 34; versionCode 32; versionName '4.1' }
+              defaultConfig { applicationId 'com.rayyan.jarvis'; minSdk 26; targetSdk 34; versionCode 33; versionName '4.2' }
               compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
           }
           tasks.withType(JavaCompile) { options.encoding = 'UTF-8' }
@@ -1113,11 +1113,12 @@ jobs:
                   try {
                       android.util.DisplayMetrics m = getResources().getDisplayMetrics();
                       Path p = new Path();
-                      float[] st = {0.97f, 0.95f, 0.98f, 0.96f};
-                      long[] du = {130, 200, 100, 160};
+                      float[] st = {0.93f, 0.92f, 0.94f, 0.91f};
+                      float[] en = {0.50f, 0.45f, 0.50f, 0.40f};
+                      long[] du = {400, 450, 350, 500};
                       int k = Math.max(0, Math.min(3, swipes - 1));
                       p.moveTo(m.widthPixels * 0.5f, m.heightPixels * st[k]);
-                      p.lineTo(m.widthPixels * 0.5f, m.heightPixels * 0.35f);
+                      p.lineTo(m.widthPixels * 0.5f, m.heightPixels * en[k]);
                       dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(p, 0, du[k])).build(), null, null);
                   } catch (Exception e) { }
               }
@@ -1375,8 +1376,8 @@ jobs:
                           if (!(r.getPackageName().toString().startsWith("com.whatsapp"))) continue;
                           if (declineTry >= 4) return true;
                           float[] sx = {0.167f, 0.170f, 0.163f, 0.167f};
-                          float[] sy = {0.894f, 0.884f, 0.900f, 0.890f};
-                          float[] rise = {0.10f, 0.09f, 0.11f, 0.10f};
+                          float[] sy = {0.920f, 0.930f, 0.912f, 0.925f};
+                          float[] rise = {0.12f, 0.11f, 0.13f, 0.12f};
                           long[] du = {300, 350, 260, 320};
                           int k = declineTry++;
                           android.util.DisplayMetrics m = getResources().getDisplayMetrics();
