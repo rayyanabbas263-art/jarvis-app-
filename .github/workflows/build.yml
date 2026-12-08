@@ -32,7 +32,7 @@ jobs:
           android {
               namespace 'com.rayyan.jarvis'
               compileSdk 34
-              defaultConfig { applicationId 'com.rayyan.jarvis'; minSdk 26; targetSdk 34; versionCode 33; versionName '4.2' }
+              defaultConfig { applicationId 'com.rayyan.jarvis'; minSdk 26; targetSdk 34; versionCode 34; versionName '4.3' }
               compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
           }
           tasks.withType(JavaCompile) { options.encoding = 'UTF-8' }
@@ -1111,14 +1111,14 @@ jobs:
 
               void swipeUp() {
                   try {
-                      android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+                      final int[] mm = realSize();
                       Path p = new Path();
                       float[] st = {0.93f, 0.92f, 0.94f, 0.91f};
                       float[] en = {0.50f, 0.45f, 0.50f, 0.40f};
                       long[] du = {400, 450, 350, 500};
                       int k = Math.max(0, Math.min(3, swipes - 1));
-                      p.moveTo(m.widthPixels * 0.5f, m.heightPixels * st[k]);
-                      p.lineTo(m.widthPixels * 0.5f, m.heightPixels * en[k]);
+                      p.moveTo(mm[0] * 0.5f, mm[1] * st[k]);
+                      p.lineTo(mm[0] * 0.5f, mm[1] * en[k]);
                       dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(p, 0, du[k])).build(), null, null);
                   } catch (Exception e) { }
               }
@@ -1241,10 +1241,10 @@ jobs:
 
               void swipeH(boolean next) {
                   try {
-                      android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+                      final int[] mm = realSize();
                       Path p = new Path();
-                      p.moveTo(m.widthPixels * (next ? 0.85f : 0.15f), m.heightPixels * 0.45f);
-                      p.lineTo(m.widthPixels * (next ? 0.15f : 0.85f), m.heightPixels * 0.45f);
+                      p.moveTo(mm[0] * (next ? 0.85f : 0.15f), mm[1] * 0.45f);
+                      p.lineTo(mm[0] * (next ? 0.15f : 0.85f), mm[1] * 0.45f);
                       dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(p, 0, 250)).build(), null, null);
                   } catch (Exception e) { }
               }
@@ -1380,10 +1380,10 @@ jobs:
                           float[] rise = {0.12f, 0.11f, 0.13f, 0.12f};
                           long[] du = {300, 350, 260, 320};
                           int k = declineTry++;
-                          android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+                          final int[] mm = realSize();
                           Path p = new Path();
-                          p.moveTo(m.widthPixels * sx[k], m.heightPixels * sy[k]);
-                          p.lineTo(m.widthPixels * sx[k], m.heightPixels * (sy[k] - rise[k]));
+                          p.moveTo(mm[0] * sx[k], mm[1] * sy[k]);
+                          p.lineTo(mm[0] * sx[k], mm[1] * (sy[k] - rise[k]));
                           dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(p, 0, du[k])).build(), null, null);
                           return true;
                       }
@@ -1455,6 +1455,22 @@ jobs:
                       armUnlock(c);
                   } else {
                       send.run();
+                  }
+              }
+
+              int[] realSize() {
+                  try {
+                      android.view.WindowManager wm = (android.view.WindowManager) getSystemService(Context.WINDOW_SERVICE);
+                      if (Build.VERSION.SDK_INT >= 30) {
+                          android.graphics.Rect b = wm.getMaximumWindowMetrics().getBounds();
+                          return new int[]{b.width(), b.height()};
+                      }
+                      android.util.DisplayMetrics d = new android.util.DisplayMetrics();
+                      wm.getDefaultDisplay().getRealMetrics(d);
+                      return new int[]{d.widthPixels, d.heightPixels};
+                  } catch (Exception e) {
+                      android.util.DisplayMetrics d = getResources().getDisplayMetrics();
+                      return new int[]{d.widthPixels, d.heightPixels};
                   }
               }
 
