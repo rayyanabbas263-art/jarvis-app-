@@ -1314,6 +1314,8 @@ jobs:
           import android.content.Context;
           import android.graphics.Canvas;
           import android.graphics.Color;
+          import android.graphics.DashPathEffect;
+          import android.graphics.LinearGradient;
           import android.graphics.Paint;
           import android.graphics.Path;
           import android.graphics.RadialGradient;
@@ -1337,12 +1339,13 @@ jobs:
                   void onMute(boolean on);
               }
 
-              static final int INK = 0xFF1B1D17;
-              static final int INK2 = 0xFF45483C;
-              static final int TONAL = 0xFFE0E4D4;
+              static final int INK = 0xFFFFFFFF;
+              static final int INK2 = 0xFFA9BCD8;
+              static final int TONAL = 0x2EFFFFFF;
 
               final Listener lsn;
               final float d;
+              final Bg bg;
               final Avatar avatar;
               final TextView name, status;
               final Pill pill;
@@ -1356,7 +1359,7 @@ jobs:
                   public void run() {
                       if (!timing) return;
                       long s = (System.currentTimeMillis() - t0) / 1000;
-                      status.setText(String.format("%02d:%02d", s / 60, s % 60));
+                      status.setText(String.format("On call  %02d:%02d", s / 60, s % 60));
                       hd.postDelayed(this, 500);
                   }
               };
@@ -1367,18 +1370,19 @@ jobs:
                   super(c);
                   lsn = l;
                   d = c.getResources().getDisplayMetrics().density;
-                  setBackgroundColor(0xFFF6F8EC);
+                  setBackgroundColor(0xFF010812);
                   setClickable(true);
+                  bg = new Bg(c);
                   avatar = new Avatar(c);
                   name = new TextView(c);
                   name.setText("Jarvis");
                   name.setTextColor(INK);
-                  name.setTextSize(32);
+                  name.setTextSize(46);
                   name.setGravity(Gravity.CENTER);
                   status = new TextView(c);
                   status.setText("Incoming call");
                   status.setTextColor(INK2);
-                  status.setTextSize(16);
+                  status.setTextSize(20);
                   status.setGravity(Gravity.CENTER);
                   pill = new Pill(c);
                   spk = new Btn(c, 0, "Speaker");
@@ -1388,9 +1392,10 @@ jobs:
                   cover.setBackgroundColor(Color.BLACK);
                   cover.setClickable(true);
                   cover.setVisibility(GONE);
+                  addView(bg);
                   addView(avatar);
-                  addView(name);
                   addView(status);
+                  addView(name);
                   addView(pill);
                   addView(spk);
                   addView(mute);
@@ -1412,12 +1417,14 @@ jobs:
               }
 
               public void showRing() {
+                  avatar.ringing = true;
                   avatar.talking = false;
                   status.setText("Incoming call");
                   pill.setVisibility(VISIBLE);
               }
 
               public void showTalk() {
+                  avatar.ringing = false;
                   avatar.talking = true;
                   pill.animate().alpha(0f).translationY(dp(30)).setDuration(220).withEndAction(new Runnable() { public void run() { pill.setVisibility(GONE); } }).start();
                   View[] v = {spk, mute, end};
@@ -1429,7 +1436,7 @@ jobs:
                   }
                   t0 = System.currentTimeMillis();
                   timing = true;
-                  status.setText("00:00");
+                  status.setText("On call  00:00");
                   hd.post(tick);
               }
 
@@ -1448,11 +1455,14 @@ jobs:
               @Override
               protected void onLayout(boolean ch, int l, int t, int r, int b) {
                   int W = r - l, H = b - t;
-                  place(name, 0, (int) (H * 0.10f), W, dp(50));
-                  place(status, 0, (int) (H * 0.10f) + dp(52), W, dp(28));
-                  int as = Math.min((int) (W * 0.60f), (int) (H * 0.30f));
-                  place(avatar, (W - as) / 2, (int) (H * 0.30f), as, as);
-                  place(pill, dp(20), H - dp(44) - dp(76), W - dp(40), dp(76));
+                  place(bg, 0, 0, W, H);
+                  int as = Math.min(W, (int) (H * 0.46f));
+                  int at = (int) (H * 0.06f);
+                  place(avatar, (W - as) / 2, at, as, as);
+                  int sy = at + as - dp(8);
+                  place(status, 0, sy, W, dp(30));
+                  place(name, 0, sy + dp(30), W, dp(64));
+                  place(pill, dp(18), H - dp(52) - dp(84), W - dp(36), dp(84));
                   int ew = dp(180), eh = dp(68);
                   int ey = H - dp(56) - eh;
                   place(end, (W - ew) / 2, ey, ew, eh);
@@ -1518,11 +1528,58 @@ jobs:
                   }
               }
 
+              static class Bg extends View {
+                  final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+                  Bg(Context c) { super(c); }
+
+                  void glowArc(Canvas c, float cx, float cy, float r, float a0, float sw, float dn) {
+                      RectF o = new RectF(cx - r, cy - r, cx + r, cy + r);
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeCap(Paint.Cap.ROUND);
+                      float[] wd = {14f, 6f, 2f};
+                      int[] al = {22, 60, 220};
+                      for (int k = 0; k < 3; k++) {
+                          p.setStrokeWidth(wd[k] * dn);
+                          p.setColor(Color.argb(al[k], 47, 139, 255));
+                          c.drawArc(o, a0, sw, false, p);
+                      }
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      int w = getWidth(), h = getHeight();
+                      float dn = getResources().getDisplayMetrics().density;
+                      p.setStyle(Paint.Style.FILL);
+                      p.setShader(new LinearGradient(0, 0, 0, h, new int[]{0xFF010710, 0xFF03142C, 0xFF020A18}, null, Shader.TileMode.CLAMP));
+                      c.drawRect(0, 0, w, h, p);
+                      p.setShader(null);
+                      glowArc(c, -w * 0.15f, -h * 0.02f, w * 0.75f, 20f, 75f, dn);
+                      glowArc(c, w * 1.15f, h * 1.02f, w * 0.95f, 180f, 80f, dn);
+                      glowArc(c, w * 1.25f, h * 0.88f, w * 0.7f, 175f, 50f, dn);
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeWidth(1.5f * dn);
+                      p.setColor(0x552F7BFF);
+                      Path l = new Path();
+                      l.moveTo(0, h * 0.50f);
+                      l.lineTo(w * 0.16f, h * 0.58f);
+                      l.lineTo(w * 0.16f, h * 0.70f);
+                      l.lineTo(0, h * 0.78f);
+                      c.drawPath(l, p);
+                      Path r = new Path();
+                      r.moveTo(w, h * 0.10f);
+                      r.lineTo(w * 0.86f, h * 0.17f);
+                      r.lineTo(w * 0.86f, h * 0.34f);
+                      r.lineTo(w, h * 0.42f);
+                      c.drawPath(r, p);
+                  }
+              }
+
               static class Avatar extends View {
                   final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
                   final long t0 = System.nanoTime();
-                  boolean talking = false;
-                  RadialGradient rg, core;
+                  boolean ringing = true, talking = false;
+                  RadialGradient glow, core;
                   int lw = -1;
 
                   Avatar(Context c) { super(c); }
@@ -1534,33 +1591,76 @@ jobs:
                       float dn = getResources().getDisplayMetrics().density;
                       float cx = w / 2f, cy = h / 2f;
                       float tt = (System.nanoTime() - t0) / 1e9f;
-                      float R = Math.min(w, h) / 2f - 2f * dn;
-                      if (rg == null || lw != w) {
-                          rg = new RadialGradient(cx, cy, R, new int[]{0xFF8FD8FF, 0xFF2A8BFF, 0xFF0A3D99, 0xFF061A44}, new float[]{0f, 0.25f, 0.7f, 1f}, Shader.TileMode.CLAMP);
-                          core = new RadialGradient(cx, cy, R * 0.5f, new int[]{0xDDFFFFFF, 0x00FFFFFF}, null, Shader.TileMode.CLAMP);
+                      float R = Math.min(w, h) * 0.24f;
+                      if (glow == null || lw != w) {
+                          glow = new RadialGradient(cx, cy, R * 1.7f, new int[]{0x773AA6FF, 0x00000000}, null, Shader.TileMode.CLAMP);
+                          core = new RadialGradient(cx, cy, R * 0.6f, new int[]{0xFFC8F2FF, 0x883AB0FF, 0x00000000}, new float[]{0f, 0.35f, 1f}, Shader.TileMode.CLAMP);
                           lw = w;
                       }
+                      p.setShader(null);
+                      p.setPathEffect(null);
+                      if (ringing || talking) {
+                          for (int k = 0; k < 4; k++) {
+                              float q = ((tt * (ringing ? 0.42f : 0.28f)) + k / 4f) % 1f;
+                              float rr = R * (0.85f + q * (ringing ? 2.0f : 1.2f));
+                              p.setStyle(Paint.Style.STROKE);
+                              p.setStrokeWidth((ringing ? 2.6f : 1.8f) * dn);
+                              p.setColor(Color.argb((int) ((ringing ? 190 : 120) * (1f - q)), 110, 205, 255));
+                              c.drawCircle(cx, cy, rr, p);
+                          }
+                      }
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeWidth(2f * dn);
+                      p.setColor(0x773AA6FF);
+                      p.setPathEffect(new DashPathEffect(new float[]{1.5f * dn, 7f * dn}, 0f));
+                      c.drawCircle(cx, cy, R * 1.5f, p);
+                      p.setPathEffect(null);
+                      p.setStrokeWidth(1f * dn);
+                      p.setColor(0x552F7BFF);
+                      c.drawCircle(cx, cy, R * 1.68f, p);
+                      c.drawCircle(cx, cy, R * 1.86f, p);
+                      c.save();
+                      c.rotate(tt * 7f, cx, cy);
+                      p.setStrokeWidth(4f * dn);
+                      p.setStrokeCap(Paint.Cap.BUTT);
+                      p.setColor(0xCC2F8BFF);
+                      float r2 = R * 1.68f;
+                      RectF o = new RectF(cx - r2, cy - r2, cx + r2, cy + r2);
+                      c.drawArc(o, 150f, 55f, false, p);
+                      c.drawArc(o, 330f, 55f, false, p);
+                      c.restore();
                       c.save();
                       float pulse = talking ? (1f + 0.02f * (float) Math.sin(tt * 4f)) : 1f;
                       c.scale(pulse, pulse, cx, cy);
                       p.setStyle(Paint.Style.FILL);
-                      p.setShader(rg);
-                      c.drawCircle(cx, cy, R, p);
+                      p.setShader(glow);
+                      c.drawCircle(cx, cy, R * 1.7f, p);
                       p.setShader(null);
+                      p.setColor(0xFF020B18);
+                      c.drawCircle(cx, cy, R, p);
                       p.setStyle(Paint.Style.STROKE);
-                      p.setStrokeWidth(1.4f * dn);
-                      for (int k = 0; k < 5; k++) {
+                      p.setStrokeWidth(1.1f * dn);
+                      for (int k = 0; k < 9; k++) {
                           c.save();
-                          c.rotate(tt * (12f + 4f * k) * (k % 2 == 0 ? 1f : -1f) + k * 36f, cx, cy);
-                          float ry = R * (0.25f + 0.14f * k);
-                          p.setColor(Color.argb(160, 150, 215, 255));
-                          c.drawOval(new RectF(cx - R * 0.92f, cy - ry, cx + R * 0.92f, cy + ry), p);
+                          c.rotate(k * 20f + tt * (8f + 3f * k) * (k % 2 == 0 ? 1f : -1f), cx, cy);
+                          float ry = R * (0.12f + 0.105f * k);
+                          p.setStyle(Paint.Style.STROKE);
+                          p.setColor(Color.argb(175, 80, 200, 255));
+                          c.drawOval(new RectF(cx - R * 0.97f, cy - ry, cx + R * 0.97f, cy + ry), p);
+                          double a = tt * (0.6 + 0.1 * k) + k;
+                          p.setStyle(Paint.Style.FILL);
+                          p.setColor(Color.WHITE);
+                          c.drawCircle(cx + (float) (R * 0.97f * Math.cos(a)), cy + (float) (ry * Math.sin(a)), 1.8f * dn, p);
                           c.restore();
                       }
-                      p.setStyle(Paint.Style.FILL);
                       p.setShader(core);
-                      c.drawCircle(cx, cy, R * 0.5f, p);
+                      p.setStyle(Paint.Style.FILL);
+                      c.drawCircle(cx, cy, R * 0.6f, p);
                       p.setShader(null);
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeWidth(1.5f * dn);
+                      p.setColor(0x773AA6FF);
+                      c.drawCircle(cx, cy, R, p);
                       c.restore();
                       postInvalidateOnAnimation();
                   }
@@ -1570,23 +1670,24 @@ jobs:
                   interface CB { void ans(); void dec(); }
                   CB cb;
                   final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-                  float dx = 0f, downX = 0f, startDx = 0f, ph = 0f;
+                  float dx = 0f, downX = 0f, startDx = 0f, ph = 0f, moved = 0f;
                   boolean drag = false;
                   ValueAnimator pulse, back;
 
                   Pill(Context c) { super(c); }
 
                   float dn() { return getResources().getDisplayMetrics().density; }
-                  float pad() { return 6f * dn(); }
+                  float pad() { return 8f * dn(); }
                   float knobR() { return getHeight() / 2f - pad(); }
-                  float travel() { return getWidth() / 2f - knobR() - pad(); }
-                  float knobX() { return getWidth() / 2f + dx + ((drag || dx != 0f) ? 0f : (float) Math.sin(ph * 6.2832f) * 6f * dn()); }
+                  float startX() { return pad() + knobR(); }
+                  float travel() { return (getWidth() - getHeight() / 2f) - startX(); }
+                  float knobX() { return startX() + dx + ((drag || dx != 0f) ? 0f : (float) (Math.sin(ph * 6.2832f) * 0.5f + 0.5f) * 8f * dn()); }
 
                   @Override
                   protected void onAttachedToWindow() {
                       super.onAttachedToWindow();
                       pulse = ValueAnimator.ofFloat(0f, 1f);
-                      pulse.setDuration(1800);
+                      pulse.setDuration(1600);
                       pulse.setRepeatCount(ValueAnimator.INFINITE);
                       pulse.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
                           public void onAnimationUpdate(ValueAnimator a) { ph = (Float) a.getAnimatedValue(); invalidate(); }
@@ -1605,8 +1706,9 @@ jobs:
                   public boolean onTouchEvent(MotionEvent e) {
                       switch (e.getActionMasked()) {
                           case MotionEvent.ACTION_DOWN:
-                              if (Math.abs(e.getX() - knobX()) < knobR() * 1.7f) {
+                              if (Math.abs(e.getX() - knobX()) < knobR() * 1.5f) {
                                   drag = true;
+                                  moved = 0f;
                                   downX = e.getX();
                                   startDx = dx;
                                   if (back != null) back.cancel();
@@ -1617,7 +1719,8 @@ jobs:
                           case MotionEvent.ACTION_MOVE:
                               if (drag) {
                                   float m = travel();
-                                  dx = Math.max(-m, Math.min(m, startDx + (e.getX() - downX)));
+                                  moved = Math.max(moved, Math.abs(e.getX() - downX));
+                                  dx = Math.max(0f, Math.min(m, startDx + (e.getX() - downX)));
                                   invalidate();
                               }
                               return true;
@@ -1626,11 +1729,11 @@ jobs:
                               if (!drag) return true;
                               drag = false;
                               float m2 = travel();
-                              if (dx >= m2 * 0.55f) { if (cb != null) cb.ans(); }
-                              else if (dx <= -m2 * 0.55f) { if (cb != null) cb.dec(); }
+                              if (e.getActionMasked() == MotionEvent.ACTION_UP && moved < 8f * dn()) { if (cb != null) cb.dec(); }
+                              else if (dx >= m2 * 0.7f) { if (cb != null) cb.ans(); }
                               back = ValueAnimator.ofFloat(dx, 0f);
                               back.setDuration(260);
-                              back.setInterpolator(new android.view.animation.OvershootInterpolator(1.4f));
+                              back.setInterpolator(new android.view.animation.OvershootInterpolator(1.2f));
                               back.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
                                   public void onAnimationUpdate(ValueAnimator a) { dx = (Float) a.getAnimatedValue(); invalidate(); }
                               });
@@ -1649,26 +1752,60 @@ jobs:
                       float dn = dn();
                       int w = getWidth(), h = getHeight();
                       p.setShader(null);
+                      p.setPathEffect(null);
                       p.setStyle(Paint.Style.FILL);
-                      p.setColor(TONAL);
+                      p.setColor(0x33101E3A);
                       c.drawRoundRect(new RectF(0, 0, w, h), h / 2f, h / 2f, p);
-                      p.setColor(INK);
-                      p.setTextSize(17f * dn);
-                      p.setTextAlign(Paint.Align.LEFT);
-                      float ty = h / 2f + 6f * dn;
-                      c.drawText("Decline", 30f * dn, ty, p);
-                      p.setTextAlign(Paint.Align.RIGHT);
-                      c.drawText("Answer", w - 30f * dn, ty, p);
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeWidth(5f * dn);
+                      p.setColor(0x222F7BFF);
+                      c.drawRoundRect(new RectF(2f * dn, 2f * dn, w - 2f * dn, h - 2f * dn), h / 2f, h / 2f, p);
+                      p.setStrokeWidth(1.5f * dn);
+                      p.setColor(0xAA2F7BFF);
+                      c.drawRoundRect(new RectF(2f * dn, 2f * dn, w - 2f * dn, h - 2f * dn), h / 2f, h / 2f, p);
                       float m = travel();
-                      float f = m <= 0 ? 0f : Math.max(0f, Math.min(1f, Math.abs(dx) / m));
-                      int bg = dx >= 0 ? mix(0xFFFFFFFF, 0xFF1F9D55, f) : mix(0xFFFFFFFF, 0xFFD93025, f);
-                      int ic = dx >= 0 ? mix(0xFF146C2E, 0xFFFFFFFF, f) : mix(0xFF146C2E, 0xFFFFFFFF, f);
-                      float cx = knobX(), cy = h / 2f;
+                      float f = m <= 0 ? 0f : Math.max(0f, Math.min(1f, dx / m));
+                      float tx = w - h / 2f, cy = h / 2f;
+                      float tr = knobR();
+                      float gl = 0.5f + 0.5f * (float) Math.sin(ph * 6.2832f);
                       p.setStyle(Paint.Style.FILL);
-                      p.setColor(bg);
-                      c.drawCircle(cx, cy, knobR(), p);
-                      p.setColor(ic);
-                      phone(c, cx, cy, 26f * dn, p, -40f + (dx < 0 ? 135f * f : 0f));
+                      p.setColor(0x221E90FF);
+                      c.drawCircle(tx, cy, tr, p);
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeWidth((6f + 4f * gl) * dn);
+                      p.setColor(Color.argb((int) (40 + 40 * gl), 47, 155, 255));
+                      c.drawCircle(tx, cy, tr, p);
+                      p.setStrokeWidth(2.5f * dn);
+                      p.setColor(0xFF39A0FF);
+                      c.drawCircle(tx, cy, tr, p);
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(Color.WHITE);
+                      phone(c, tx, cy, 26f * dn, p, -40f);
+                      float kx = knobX();
+                      float lx = startX() + tr + 18f * dn;
+                      p.setStyle(Paint.Style.FILL);
+                      p.setTextAlign(Paint.Align.LEFT);
+                      p.setTextSize(15f * dn);
+                      p.setColor(Color.argb((int) (255 * (1f - f)), 178, 196, 222));
+                      c.drawText("Swipe right", lx, cy - 3f * dn, p);
+                      c.drawText("to answer", lx, cy + 17f * dn, p);
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeCap(Paint.Cap.ROUND);
+                      p.setStrokeWidth(2.6f * dn);
+                      for (int k = 0; k < 3; k++) {
+                          float q = ((ph * 1f) + (2 - k) / 3f) % 1f;
+                          int al = (int) (255 * (0.25f + 0.75f * (1f - q)) * (1f - f));
+                          p.setColor(Color.argb(al, 47, 139, 255));
+                          float x0 = tx - tr - 70f * dn + k * 16f * dn;
+                          c.drawLine(x0, cy - 9f * dn, x0 + 8f * dn, cy, p);
+                          c.drawLine(x0 + 8f * dn, cy, x0, cy + 9f * dn, p);
+                      }
+                      int bgc = mix(0xFF8B1E26, 0xFF1F9D55, f);
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(bgc);
+                      c.drawCircle(kx, cy, tr, p);
+                      p.setColor(Color.WHITE);
+                      phone(c, kx, cy, 26f * dn, p, 95f + (-135f) * f);
                   }
               }
 
@@ -1706,14 +1843,15 @@ jobs:
                       float dn = getResources().getDisplayMetrics().density;
                       float cx = getWidth() / 2f, cy = 34f * dn;
                       p.setShader(null);
+                      p.setPathEffect(null);
                       p.setStyle(Paint.Style.FILL);
-                      p.setColor(on ? 0xFF146C2E : TONAL);
+                      p.setColor(on ? 0xFF2F7BFF : TONAL);
                       c.drawCircle(cx, cy, 34f * dn, p);
-                      p.setColor(on ? Color.WHITE : INK);
+                      p.setColor(Color.WHITE);
                       if (type == 0) speaker(c, cx, cy, 34f * dn, p, on);
                       else mic(c, cx, cy, 34f * dn, p, on);
                       p.setStyle(Paint.Style.FILL);
-                      p.setColor(INK);
+                      p.setColor(0xFFD0DCF0);
                       p.setTextAlign(Paint.Align.CENTER);
                       p.setTextSize(13f * dn);
                       c.drawText(label, cx, 34f * dn * 2f + 22f * dn, p);
