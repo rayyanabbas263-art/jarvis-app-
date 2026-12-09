@@ -32,7 +32,7 @@ jobs:
           android {
               namespace 'com.rayyan.jarvis'
               compileSdk 34
-              defaultConfig { applicationId 'com.rayyan.jarvis'; minSdk 26; targetSdk 34; versionCode 34; versionName '4.3' }
+              defaultConfig { applicationId 'com.rayyan.jarvis'; minSdk 26; targetSdk 34; versionCode 35; versionName '4.4' }
               compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
           }
           tasks.withType(JavaCompile) { options.encoding = 'UTF-8' }
@@ -53,8 +53,12 @@ jobs:
                   <package android:name="com.whatsapp.w4b"/>
                   <intent><action android:name="android.speech.RecognitionService"/></intent>
               </queries>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+              <uses-permission android:name="android.permission.VIBRATE"/>
               <application android:label="Jarvis" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
-                  <activity android:name=".MainActivity" android:exported="true" android:showWhenLocked="true" android:configChanges="orientation|screenSize|keyboardHidden">
+                  <activity android:name=".MainActivity" android:exported="true" android:showWhenLocked="true" android:turnScreenOn="true" android:configChanges="orientation|screenSize|keyboardHidden">
                       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
                       <intent-filter><action android:name="android.intent.action.ASSIST"/><category android:name="android.intent.category.DEFAULT"/></intent-filter>
                       <intent-filter><action android:name="android.intent.action.VOICE_COMMAND"/><category android:name="android.intent.category.DEFAULT"/></intent-filter>
@@ -69,6 +73,9 @@ jobs:
                       <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility_service"/>
                   </service>
                   <provider android:name=".VoiceProvider" android:authorities="com.rayyan.jarvis.vfp" android:exported="false" android:grantUriPermissions="true"/>
+              <receiver android:name=".CallReceiver" android:exported="true">
+                  <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
+              </receiver>
               </application>
           </manifest>
           JARVISEOF
@@ -140,9 +147,11 @@ jobs:
               @Override
               protected void onCreate(Bundle b) {
                   super.onCreate(b);
-                  requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE}, 1);
+                  requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE, "android.permission.POST_NOTIFICATIONS"}, 1);
                   w = new WebView(this);
-                  setContentView(w);
+                  root = new android.widget.FrameLayout(this);
+                  root.addView(w, new android.widget.FrameLayout.LayoutParams(-1, -1));
+                  setContentView(root);
                   WebSettings s = w.getSettings();
                   s.setJavaScriptEnabled(true);
                   s.setDomStorageEnabled(true);
@@ -152,6 +161,7 @@ jobs:
                       @Override
                       public void onPageFinished(WebView v, String url) {
                           pageReady = true;
+                          callPending();
                           if (pendingAssist) { pendingAssist = false; assistJs(); }
                       }
                   });
@@ -173,6 +183,8 @@ jobs:
                   sp = getSharedPreferences("j", 0);
                   pendingAssist = isAssist(getIntent());
                   handleWa(getIntent());
+                  CallStore.app = getApplicationContext();
+                  handleCall(getIntent(), true);
                   String u = sp.getString("u", "");
                   if (u.isEmpty()) ask(); else w.loadUrl(u);
               }
@@ -206,6 +218,7 @@ jobs:
                   super.onNewIntent(i);
                   setIntent(i);
                   handleWa(i);
+                  handleCall(i, false);
                   if (isAssist(i)) { if (pageReady) assistJs(); else pendingAssist = true; }
               }
 
@@ -322,7 +335,7 @@ jobs:
                   destroySr();
                   unmuteBeep();
                   hd.removeCallbacks(closeTask);
-                  hd.postDelayed(closeTask, 40000);
+                  if (callState.isEmpty()) hd.postDelayed(closeTask, 40000); else callStopped();
               }
 
               @Override
@@ -334,6 +347,7 @@ jobs:
               @Override
               protected void onDestroy() {
                   unmuteBeep();
+                  callCleanup();
                   if (sr != null) { try { sr.destroy(); } catch (Exception e) { } }
                   super.onDestroy();
               }
@@ -551,8 +565,289 @@ jobs:
                       go(i);
                   } catch (Exception e) { toast("WhatsApp nahi khuli"); }
               }
+              android.widget.FrameLayout root;
+              CallUi cu;
+              volatile String callState = "";
+              String callId = "";
+              String callMsg = "";
+              boolean callMuted = false, callSpk = false, nearNow = false, rawNear = false, pendReady = false, pendSpeak = false, callOnly = false;
+              volatile int cgen = 0;
+              volatile android.media.AudioTrack ctrack;
+              android.media.AudioManager cam;
+              android.hardware.SensorManager csm;
+              android.hardware.Sensor cprox;
+              Runnable ringTimeout = () -> closeRing();
+              android.hardware.SensorEventListener proxL = new android.hardware.SensorEventListener() {
+                  public void onSensorChanged(android.hardware.SensorEvent e) {
+                      float mx = cprox == null ? 5f : cprox.getMaximumRange();
+                      rawNear = e.values[0] < Math.min(mx, 5f);
+                      setNear();
+                  }
+                  public void onAccuracyChanged(android.hardware.Sensor s, int a) { }
+              };
+
+              void handleCall(Intent i, boolean cold) {
+                  if (i == null || !CallStore.ACT_RING.equals(i.getAction())) return;
+                  String id = i.getStringExtra("cid");
+                  boolean ans = i.getBooleanExtra("answer", false);
+                  i.setAction(Intent.ACTION_MAIN);
+                  if (id == null) return;
+                  if (!callState.isEmpty()) {
+                      if (callState.equals("ring") && ans && id.equals(callId)) answerCall();
+                      return;
+                  }
+                  org.json.JSONObject o = CallStore.get(this, id);
+                  if (o == null) {
+                      toast("Ye call ab khatam ho chuki hai");
+                      if (cold) finishAndRemoveTask();
+                      return;
+                  }
+                  callId = id;
+                  callMsg = o.optString("msg", "");
+                  callOnly = cold;
+                  callState = "ring";
+                  getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+                  cu = new CallUi(this, new CallUi.Listener() {
+                      public void onAnswer() { answerCall(); }
+                      public void onDecline() { declineCall(); }
+                      public void onEnd() { endCall(); }
+                      public void onSpeaker(boolean on) { callSpk = on; routeSpeaker(on); setNear(); }
+                      public void onMute(boolean on) { callMuted = on; try { if (cam != null) cam.setMicrophoneMute(on); } catch (Exception e) { } if (on) { destroySr(); } }
+                  });
+                  root.addView(cu, new android.widget.FrameLayout.LayoutParams(-1, -1));
+                  cu.showRing();
+                  hd.removeCallbacks(closeTask);
+                  hd.postDelayed(ringTimeout, 40000);
+                  if (ans) answerCall();
+              }
+
+              void clearCallNotifs() {
+                  try {
+                      android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                      nm.cancel(CallReceiver.NID);
+                      nm.cancel(CallReceiver.NID + 1);
+                  } catch (Exception e) { }
+              }
+
+              void finishAfterCall() {
+                  if (callOnly) {
+                      callOnly = false;
+                      hd.postDelayed(() -> finishAndRemoveTask(), 250);
+                  }
+              }
+
+              void closeRing() {
+                  if (!callState.equals("ring")) return;
+                  callState = "";
+                  hd.removeCallbacks(ringTimeout);
+                  if (cu != null) { root.removeView(cu); cu = null; }
+                  finishAfterCall();
+              }
+
+              void declineCall() {
+                  if (!callState.equals("ring")) return;
+                  callState = "";
+                  hd.removeCallbacks(ringTimeout);
+                  clearCallNotifs();
+                  CallStore.remove(this, callId);
+                  if (cu != null) { root.removeView(cu); cu = null; }
+                  finishAfterCall();
+              }
+
+              void answerCall() {
+                  if (!callState.equals("ring")) return;
+                  hd.removeCallbacks(ringTimeout);
+                  byte[] pcm = CallStore.pcm(this, callId);
+                  int rate = 24000;
+                  org.json.JSONObject o = CallStore.get(this, callId);
+                  if (o != null) rate = o.optInt("rate", 24000);
+                  clearCallNotifs();
+                  CallStore.remove(this, callId);
+                  callState = "talk";
+                  callMuted = false;
+                  callSpk = false;
+                  destroySr();
+                  startCallAudio();
+                  startProx();
+                  if (cu != null) cu.showTalk();
+                  if (pcm != null && pcm.length > 0) {
+                      final byte[] pp = pcm;
+                      final int rr = rate;
+                      hd.postDelayed(() -> { if (callState.equals("talk")) playCallPcm(pp, rr, () -> callReady()); }, 400);
+                  } else {
+                      callSpeakJs();
+                  }
+              }
+
+              void endCall() {
+                  if (callState.equals("ring")) { declineCall(); return; }
+                  if (!callState.equals("talk")) return;
+                  callState = "";
+                  stopCallPlay();
+                  destroySr();
+                  unmuteBeep();
+                  stopProx();
+                  endCallAudio();
+                  js("if(window.onCallEnded){window.onCallEnded()}");
+                  if (cu != null) { cu.stopTimer(); root.removeView(cu); cu = null; }
+                  getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  finishAfterCall();
+              }
+
+              void callReady() {
+                  if (!callState.equals("talk")) return;
+                  if (pageReady) js("if(window.onCallReady){window.onCallReady(" + JSONObject.quote(callMsg) + ")}");
+                  else pendReady = true;
+              }
+
+              void callSpeakJs() {
+                  if (pageReady) js("if(window.onCallSpeak){window.onCallSpeak(" + JSONObject.quote(callMsg) + ")}");
+                  else pendSpeak = true;
+              }
+
+              void callPending() {
+                  if (pendReady) { pendReady = false; callReady(); }
+                  if (pendSpeak) { pendSpeak = false; callSpeakJs(); }
+              }
+
+              void callStopped() {
+                  try {
+                      android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+                      if (callState.equals("talk") && pm.isInteractive() && !nearNow) endCall();
+                  } catch (Exception e) { }
+              }
+
+              void callCleanup() {
+                  if (callState.isEmpty()) return;
+                  callState = "";
+                  stopCallPlay();
+                  stopProx();
+                  endCallAudio();
+              }
+
+              void startCallAudio() {
+                  try {
+                      cam = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+                      cam.setMode(android.media.AudioManager.MODE_IN_COMMUNICATION);
+                      if (!hasHeadset()) routeSpeaker(false);
+                  } catch (Exception e) { }
+              }
+
+              boolean hasHeadset() {
+                  try {
+                      for (android.media.AudioDeviceInfo d : cam.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)) {
+                          int t = d.getType();
+                          if (t == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO || t == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET || t == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES || t == android.media.AudioDeviceInfo.TYPE_USB_HEADSET) return true;
+                      }
+                  } catch (Exception e) { }
+                  return false;
+              }
+
+              void routeSpeaker(boolean on) {
+                  try {
+                      if (cam == null) return;
+                      if (android.os.Build.VERSION.SDK_INT >= 31) {
+                          int want = on ? android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER : android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE;
+                          boolean ok = false;
+                          for (android.media.AudioDeviceInfo d : cam.getAvailableCommunicationDevices()) {
+                              if (d.getType() == want) { ok = cam.setCommunicationDevice(d); break; }
+                          }
+                          if (!ok && !on) cam.clearCommunicationDevice();
+                      } else {
+                          cam.setSpeakerphoneOn(on);
+                      }
+                  } catch (Exception e) { }
+              }
+
+              void endCallAudio() {
+                  try {
+                      if (cam == null) return;
+                      if (android.os.Build.VERSION.SDK_INT >= 31) cam.clearCommunicationDevice();
+                      else cam.setSpeakerphoneOn(false);
+                      cam.setMicrophoneMute(false);
+                      cam.setMode(android.media.AudioManager.MODE_NORMAL);
+                  } catch (Exception e) { }
+              }
+
+              void startProx() {
+                  try {
+                      csm = (android.hardware.SensorManager) getSystemService(SENSOR_SERVICE);
+                      cprox = csm.getDefaultSensor(android.hardware.Sensor.TYPE_PROXIMITY);
+                      if (cprox != null) csm.registerListener(proxL, cprox, android.hardware.SensorManager.SENSOR_DELAY_NORMAL);
+                  } catch (Exception e) { }
+              }
+
+              void stopProx() {
+                  try { if (csm != null) csm.unregisterListener(proxL); } catch (Exception e) { }
+                  rawNear = false;
+                  setNear();
+              }
+
+              void setNear() {
+                  runOnUiThread(() -> {
+                      boolean eff = rawNear && callState.equals("talk") && !callSpk;
+                      if (eff == nearNow) return;
+                      nearNow = eff;
+                      if (cu != null) cu.setCover(eff);
+                      android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
+                      lp.screenBrightness = eff ? 0.01f : android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+                      getWindow().setAttributes(lp);
+                  });
+              }
+
+              void playCallPcm(final byte[] pcm, final int rate, final Runnable done) {
+                  stopCallPlay();
+                  final int g = ++cgen;
+                  new Thread(() -> {
+                      android.media.AudioTrack t = null;
+                      try {
+                          int len = pcm.length & ~1;
+                          t = new android.media.AudioTrack(
+                              new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build(),
+                              new android.media.AudioFormat.Builder().setSampleRate(rate).setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT).setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO).build(),
+                              len, android.media.AudioTrack.MODE_STATIC, android.media.AudioManager.AUDIO_SESSION_ID_GENERATE);
+                          t.write(pcm, 0, len);
+                          ctrack = t;
+                          t.play();
+                          long end = System.currentTimeMillis() + len * 1000L / (rate * 2L) + 400;
+                          while (System.currentTimeMillis() < end && g == cgen) Thread.sleep(50);
+                          try { t.stop(); } catch (Exception e) { }
+                          t.release();
+                      } catch (Exception e) { }
+                      if (g == cgen && done != null) runOnUiThread(done);
+                  }).start();
+              }
+
+              void stopCallPlay() {
+                  cgen++;
+                  try {
+                      android.media.AudioTrack t = ctrack;
+                      ctrack = null;
+                      if (t != null) { t.stop(); t.release(); }
+                  } catch (Exception e) { }
+              }
+
+              void callPerms() {
+                  try {
+                      if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                          requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 2);
+                          toast("Notification ki ijazat Allow karo, warna Jarvis ki call nahi aayegi");
+                          return;
+                      }
+                      if (android.os.Build.VERSION.SDK_INT >= 34) {
+                          android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                          if (!nm.canUseFullScreenIntent()) {
+                              toast("Full screen call ki ijazat on karo");
+                              startActivity(new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:" + getPackageName())));
+                          }
+                      }
+                  } catch (Exception e) { }
+              }
+
+
               class Br {
                           @JavascriptInterface public void listen() {
+                              if (callMuted && callState.equals("talk")) { hd.postDelayed(() -> sendErr(6), 800); return; }
                               runOnUiThread(() -> {
                                   if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                                       requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
@@ -760,11 +1055,832 @@ jobs:
                       getSharedPreferences("jarvis_sec", 0).edit().putBoolean("on", on).apply();
                   }
 
+                          @JavascriptInterface public String callState() { return callState; }
+
+                          @JavascriptInterface public boolean callMuted() { return callMuted; }
+
+                          @JavascriptInterface public void callPlay(String b64, int rate) {
+                              try {
+                                  byte[] p = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+                                  playCallPcm(p, rate, () -> js("if(window.__cpend){window.__cpend()}"));
+                              } catch (Exception e) { js("if(window.__cpend){window.__cpend()}"); }
+                          }
+
+                          @JavascriptInterface public void callStopPlay() { stopCallPlay(); }
+
+                          @JavascriptInterface public void callEnd() { runOnUiThread(() -> endCall()); }
+
+                          @JavascriptInterface public void callSchedule(double atMs, String msg, String b64, int rate) {
+                              try {
+                                  long at = (long) atMs;
+                                  long now = System.currentTimeMillis();
+                                  if (at < now + 2000) at = now + 2000;
+                                  byte[] pcm = (b64 == null || b64.isEmpty()) ? null : android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+                                  String id = CallStore.add(MainActivity.this, at, msg, pcm, rate);
+                                  CallStore.schedule(MainActivity.this, id, at, CallStore.ACT_RING, 0);
+                                  toast("Jarvis ki call laga di: " + new java.text.SimpleDateFormat("HH:mm, d MMM", java.util.Locale.US).format(new java.util.Date(at)));
+                                  runOnUiThread(() -> callPerms());
+                              } catch (Exception e) { toast("Call nahi lagi: " + e.getMessage()); }
+                          }
+
+                          @JavascriptInterface public void callAfter(String msg, String b64, int rate) {
+                              try {
+                                  byte[] pcm = (b64 == null || b64.isEmpty()) ? null : android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+                                  CallStore.setAfter(msg, pcm, rate);
+                                  runOnUiThread(() -> callPerms());
+                              } catch (Exception e) { }
+                          }
+
+
                   @JavascriptInterface public void panel(String name) {
                       if (name.equals("bluetooth")) go(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
                       else if (name.equals("wifi")) go(new Intent(Settings.Panel.ACTION_WIFI));
                       else go(new Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY));
                   }
+              }
+          }
+          JARVISEOF
+          cat > app/src/main/java/com/rayyan/jarvis/CallStore.java <<'JARVISEOF'
+          package com.rayyan.jarvis;
+
+          import android.app.AlarmManager;
+          import android.app.PendingIntent;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+
+          public class CallStore {
+              public static Context app;
+              public static final String ACT_RING = "com.rayyan.jarvis.CALL_RING";
+              public static final String ACT_MISSED = "com.rayyan.jarvis.CALL_MISSED";
+              public static final String ACT_DECLINE = "com.rayyan.jarvis.CALL_DECLINE";
+              static String afterMsg = null;
+              static byte[] afterPcm = null;
+              static int afterRate = 0;
+              static long afterAt = 0;
+
+              static SharedPreferences sp(Context c) { return c.getSharedPreferences("jcalls", 0); }
+
+              static synchronized JSONArray list(Context c) {
+                  try { return new JSONArray(sp(c).getString("list", "[]")); } catch (Exception e) { return new JSONArray(); }
+              }
+
+              static synchronized void save(Context c, JSONArray a) { sp(c).edit().putString("list", a.toString()).apply(); }
+
+              public static synchronized String add(Context c, long at, String msg, byte[] pcm, int rate) {
+                  String id = String.valueOf(System.currentTimeMillis());
+                  try {
+                      if (pcm != null && pcm.length > 0) {
+                          FileOutputStream f = new FileOutputStream(new File(c.getFilesDir(), "jc_" + id + ".pcm"));
+                          f.write(pcm);
+                          f.close();
+                      }
+                      JSONObject o = new JSONObject();
+                      o.put("id", id);
+                      o.put("at", at);
+                      o.put("msg", msg == null ? "" : msg);
+                      o.put("rate", rate);
+                      o.put("att", 0);
+                      JSONArray a = list(c);
+                      a.put(o);
+                      save(c, a);
+                  } catch (Exception e) { }
+                  return id;
+              }
+
+              public static synchronized JSONObject get(Context c, String id) {
+                  JSONArray a = list(c);
+                  for (int k = 0; k < a.length(); k++) {
+                      JSONObject o = a.optJSONObject(k);
+                      if (o != null && id.equals(o.optString("id"))) return o;
+                  }
+                  return null;
+              }
+
+              public static synchronized void setAtt(Context c, String id, int att) {
+                  try {
+                      JSONArray a = list(c);
+                      for (int k = 0; k < a.length(); k++) {
+                          JSONObject o = a.optJSONObject(k);
+                          if (o != null && id.equals(o.optString("id"))) o.put("att", att);
+                      }
+                      save(c, a);
+                  } catch (Exception e) { }
+              }
+
+              public static synchronized void remove(Context c, String id) {
+                  try {
+                      JSONArray a = list(c);
+                      JSONArray n = new JSONArray();
+                      for (int k = 0; k < a.length(); k++) {
+                          JSONObject o = a.optJSONObject(k);
+                          if (o != null && !id.equals(o.optString("id"))) n.put(o);
+                      }
+                      save(c, n);
+                      new File(c.getFilesDir(), "jc_" + id + ".pcm").delete();
+                  } catch (Exception e) { }
+                  cancelAlarms(c, id);
+              }
+
+              public static byte[] pcm(Context c, String id) {
+                  try {
+                      File f = new File(c.getFilesDir(), "jc_" + id + ".pcm");
+                      if (!f.exists()) return null;
+                      byte[] b = new byte[(int) f.length()];
+                      FileInputStream in = new FileInputStream(f);
+                      int off = 0;
+                      while (off < b.length) {
+                          int r = in.read(b, off, b.length - off);
+                          if (r < 0) break;
+                          off += r;
+                      }
+                      in.close();
+                      return b;
+                  } catch (Exception e) { return null; }
+              }
+
+              static PendingIntent pi(Context c, String id, String action, int att) {
+                  Intent i = new Intent(c, CallReceiver.class);
+                  i.setAction(action);
+                  i.putExtra("id", id);
+                  i.putExtra("att", att);
+                  return PendingIntent.getBroadcast(c, (id + action).hashCode(), i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+              }
+
+              public static void schedule(Context c, String id, long at, String action, int att) {
+                  try {
+                      AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+                      PendingIntent show = PendingIntent.getActivity(c, 5, new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+                      am.setAlarmClock(new AlarmManager.AlarmClockInfo(at, show), pi(c, id, action, att));
+                  } catch (Exception e) { }
+              }
+
+              static void cancelAlarms(Context c, String id) {
+                  try {
+                      AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+                      am.cancel(pi(c, id, ACT_RING, 0));
+                      am.cancel(pi(c, id, ACT_MISSED, 0));
+                  } catch (Exception e) { }
+              }
+
+              public static void setAfter(String msg, byte[] pcm, int rate) {
+                  afterMsg = msg;
+                  afterPcm = pcm;
+                  afterRate = rate;
+                  afterAt = System.currentTimeMillis();
+              }
+
+              public static void fireAfter(long delay) {
+                  final String m = afterMsg;
+                  if (m == null || app == null) return;
+                  if (System.currentTimeMillis() - afterAt > 90000) { afterMsg = null; afterPcm = null; return; }
+                  byte[] p = afterPcm;
+                  int r = afterRate;
+                  afterMsg = null;
+                  afterPcm = null;
+                  long at = System.currentTimeMillis() + Math.max(delay, 1500);
+                  String id = add(app, at, m, p, r);
+                  schedule(app, id, at, ACT_RING, 0);
+              }
+
+              public static void failAfter() {
+                  if (afterMsg == null) return;
+                  afterMsg = "Boss, aapka kaam poora nahi ho saka. Ek baar phone dekh lijiye.";
+                  afterPcm = null;
+                  afterRate = 0;
+                  afterAt = System.currentTimeMillis();
+                  fireAfter(1500);
+              }
+
+              public static void restoreAll(Context c) {
+                  JSONArray a = list(c);
+                  long now = System.currentTimeMillis();
+                  for (int k = 0; k < a.length(); k++) {
+                      JSONObject o = a.optJSONObject(k);
+                      if (o == null) continue;
+                      long at = o.optLong("at");
+                      String id = o.optString("id");
+                      int att = o.optInt("att", 0);
+                      if (now - at > 86400000L) { remove(c, id); continue; }
+                      if (at < now) at = now + 5000;
+                      schedule(c, id, at, ACT_RING, att);
+                  }
+              }
+          }
+          JARVISEOF
+          cat > app/src/main/java/com/rayyan/jarvis/CallUi.java <<'JARVISEOF'
+          package com.rayyan.jarvis;
+
+          import android.animation.ValueAnimator;
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.Paint;
+          import android.graphics.Path;
+          import android.graphics.RadialGradient;
+          import android.graphics.RectF;
+          import android.graphics.Shader;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.animation.DecelerateInterpolator;
+          import android.widget.FrameLayout;
+          import android.widget.TextView;
+
+          public class CallUi extends FrameLayout {
+              public interface Listener {
+                  void onAnswer();
+                  void onDecline();
+                  void onEnd();
+                  void onSpeaker(boolean on);
+                  void onMute(boolean on);
+              }
+
+              final Listener lsn;
+              final float d;
+              final OrbView orb;
+              final TextView name, status;
+              final Swipe swipe;
+              final Btn spk, mute;
+              final EndBtn end;
+              final View cover;
+              final Handler hd = new Handler(Looper.getMainLooper());
+              long t0 = 0;
+              boolean timing = false;
+              final Runnable tick = new Runnable() {
+                  public void run() {
+                      if (!timing) return;
+                      long s = (System.currentTimeMillis() - t0) / 1000;
+                      status.setText(String.format("%02d:%02d", s / 60, s % 60));
+                      hd.postDelayed(this, 500);
+                  }
+              };
+
+              int dp(float v) { return (int) (v * d + 0.5f); }
+
+              public CallUi(Context c, Listener l) {
+                  super(c);
+                  lsn = l;
+                  d = c.getResources().getDisplayMetrics().density;
+                  setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xFF0B1B33, 0xFF060E1B, 0xFF020508}));
+                  setClickable(true);
+                  orb = new OrbView(c);
+                  name = new TextView(c);
+                  name.setText("Jarvis");
+                  name.setTextColor(Color.WHITE);
+                  name.setTextSize(34);
+                  name.setGravity(Gravity.CENTER);
+                  status = new TextView(c);
+                  status.setText("Incoming call");
+                  status.setTextColor(0xFF9FB6D1);
+                  status.setTextSize(17);
+                  status.setGravity(Gravity.CENTER);
+                  swipe = new Swipe(c);
+                  spk = new Btn(c, 0, "Speaker");
+                  mute = new Btn(c, 1, "Mute");
+                  end = new EndBtn(c);
+                  cover = new View(c);
+                  cover.setBackgroundColor(Color.BLACK);
+                  cover.setClickable(true);
+                  cover.setVisibility(GONE);
+                  addView(orb);
+                  addView(name);
+                  addView(status);
+                  addView(swipe);
+                  addView(spk);
+                  addView(mute);
+                  addView(end);
+                  addView(cover);
+                  spk.setVisibility(GONE);
+                  mute.setVisibility(GONE);
+                  end.setVisibility(GONE);
+                  swipe.cb = new Swipe.CB() {
+                      public void ans() { lsn.onAnswer(); }
+                      public void dec() { lsn.onDecline(); }
+                  };
+                  spk.cb = new Btn.CB() { public void tap(boolean on) { lsn.onSpeaker(on); } };
+                  mute.cb = new Btn.CB() { public void tap(boolean on) { lsn.onMute(on); } };
+                  end.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { lsn.onEnd(); } });
+                  setAlpha(0f);
+                  animate().alpha(1f).setDuration(300).start();
+              }
+
+              public void showRing() {
+                  orb.ringing = true;
+                  orb.talking = false;
+                  status.setText("Incoming call");
+                  swipe.setVisibility(VISIBLE);
+              }
+
+              public void showTalk() {
+                  orb.ringing = false;
+                  orb.talking = true;
+                  swipe.animate().alpha(0f).setDuration(200).withEndAction(new Runnable() { public void run() { swipe.setVisibility(GONE); } }).start();
+                  View[] v = {spk, mute, end};
+                  for (int k = 0; k < v.length; k++) {
+                      v[k].setAlpha(0f);
+                      v[k].setTranslationY(dp(40));
+                      v[k].setVisibility(VISIBLE);
+                      v[k].animate().alpha(1f).translationY(0f).setStartDelay(120 + k * 70).setDuration(380).setInterpolator(new DecelerateInterpolator()).start();
+                  }
+                  t0 = System.currentTimeMillis();
+                  timing = true;
+                  status.setText("00:00");
+                  status.setTextColor(Color.WHITE);
+                  hd.post(tick);
+              }
+
+              public void stopTimer() {
+                  timing = false;
+                  hd.removeCallbacks(tick);
+              }
+
+              public void setCover(boolean on) { cover.setVisibility(on ? VISIBLE : GONE); }
+
+              void place(View v, int x, int y, int w, int h) {
+                  v.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+                  v.layout(x, y, x + w, y + h);
+              }
+
+              @Override
+              protected void onLayout(boolean ch, int l, int t, int r, int b) {
+                  int W = r - l, H = b - t;
+                  int os = Math.min(dp(300), (int) (H * 0.36f));
+                  int ot = (int) (H * 0.09f);
+                  place(orb, (W - os) / 2, ot, os, os);
+                  int nt = ot + os - dp(6);
+                  place(name, 0, nt, W, dp(48));
+                  place(status, 0, nt + dp(50), W, dp(30));
+                  int sw = dp(100), sh = Math.min(dp(300), (int) (H * 0.34f));
+                  place(swipe, (W - sw) / 2, H - sh - dp(36), sw, sh);
+                  int ew = dp(180), eh = dp(68);
+                  int ey = H - dp(56) - eh;
+                  place(end, (W - ew) / 2, ey, ew, eh);
+                  int bw = dp(88), bh = dp(104);
+                  int by = ey - dp(26) - bh;
+                  place(spk, W / 2 - bw - dp(10), by, bw, bh);
+                  place(mute, W / 2 + dp(10), by, bw, bh);
+                  place(cover, 0, 0, W, H);
+              }
+
+              static void phone(Canvas c, float cx, float cy, float s, Paint p, float rot) {
+                  c.save();
+                  c.rotate(rot, cx, cy);
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setStrokeCap(Paint.Cap.ROUND);
+                  p.setStrokeWidth(s * 0.26f);
+                  float R = s * 0.5f;
+                  RectF r = new RectF(cx - R, cy - R + s * 0.1f, cx + R, cy + R + s * 0.1f);
+                  c.drawArc(r, 205f, 130f, false, p);
+                  p.setStyle(Paint.Style.FILL);
+                  for (int k = 0; k < 2; k++) {
+                      double a = Math.toRadians(k == 0 ? 205 : 335);
+                      float x = cx + (float) (R * Math.cos(a));
+                      float y = cy + s * 0.1f + (float) (R * Math.sin(a));
+                      c.drawCircle(x, y + s * 0.06f, s * 0.2f, p);
+                  }
+                  c.restore();
+              }
+
+              static void mic(Canvas c, float cx, float cy, float s, Paint p, boolean slash) {
+                  p.setStyle(Paint.Style.FILL);
+                  c.drawRoundRect(new RectF(cx - s * 0.16f, cy - s * 0.42f, cx + s * 0.16f, cy + s * 0.06f), s * 0.16f, s * 0.16f, p);
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setStrokeCap(Paint.Cap.ROUND);
+                  p.setStrokeWidth(s * 0.07f);
+                  c.drawArc(new RectF(cx - s * 0.3f, cy - s * 0.3f, cx + s * 0.3f, cy + s * 0.2f), 0f, 180f, false, p);
+                  c.drawLine(cx, cy + s * 0.2f, cx, cy + s * 0.38f, p);
+                  c.drawLine(cx - s * 0.14f, cy + s * 0.38f, cx + s * 0.14f, cy + s * 0.38f, p);
+                  if (slash) {
+                      p.setStrokeWidth(s * 0.09f);
+                      c.drawLine(cx - s * 0.38f, cy - s * 0.38f, cx + s * 0.38f, cy + s * 0.38f, p);
+                  }
+              }
+
+              static void speaker(Canvas c, float cx, float cy, float s, Paint p, boolean on) {
+                  p.setStyle(Paint.Style.FILL);
+                  Path q = new Path();
+                  q.moveTo(cx - s * 0.42f, cy - s * 0.14f);
+                  q.lineTo(cx - s * 0.22f, cy - s * 0.14f);
+                  q.lineTo(cx + s * 0.02f, cy - s * 0.36f);
+                  q.lineTo(cx + s * 0.02f, cy + s * 0.36f);
+                  q.lineTo(cx - s * 0.22f, cy + s * 0.14f);
+                  q.lineTo(cx - s * 0.42f, cy + s * 0.14f);
+                  q.close();
+                  c.drawPath(q, p);
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setStrokeCap(Paint.Cap.ROUND);
+                  p.setStrokeWidth(s * 0.07f);
+                  float[] rr = {0.24f, 0.42f};
+                  for (int k = 0; k < (on ? 2 : 1); k++) {
+                      float R = s * rr[k];
+                      c.drawArc(new RectF(cx + s * 0.02f - R, cy - R, cx + s * 0.02f + R, cy + R), -40f, 80f, false, p);
+                  }
+              }
+
+              static class OrbView extends View {
+                  final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  final long t0 = System.nanoTime();
+                  boolean ringing = false, talking = false;
+                  RadialGradient rg, cg, core;
+                  int lw = -1;
+
+                  OrbView(Context c) { super(c); }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      int w = getWidth(), h = getHeight();
+                      if (w == 0) return;
+                      float dn = getResources().getDisplayMetrics().density;
+                      float cx = w / 2f, cy = h / 2f;
+                      float tt = (System.nanoTime() - t0) / 1e9f;
+                      float R = Math.min(w, h) * 0.27f;
+                      if (rg == null || lw != w) {
+                          rg = new RadialGradient(cx, cy, R, new int[]{0xFF8FD8FF, 0xFF2A8BFF, 0xFF0A3D99, 0xFF061A44}, new float[]{0f, 0.28f, 0.7f, 1f}, Shader.TileMode.CLAMP);
+                          cg = new RadialGradient(cx, cy, R * 1.7f, new int[]{0x663AA6FF, 0x00000000}, null, Shader.TileMode.CLAMP);
+                          core = new RadialGradient(cx, cy, R * 0.5f, new int[]{0xDDFFFFFF, 0x00FFFFFF}, null, Shader.TileMode.CLAMP);
+                          lw = w;
+                      }
+                      p.setShader(null);
+                      if (ringing || talking) {
+                          for (int k = 0; k < 3; k++) {
+                              float q = ((tt * (ringing ? 0.55f : 0.35f)) + k / 3f) % 1f;
+                              float rr = R * (1.05f + q * (ringing ? 1.35f : 0.8f));
+                              p.setStyle(Paint.Style.STROKE);
+                              p.setStrokeWidth(2f * dn);
+                              p.setColor(Color.argb((int) (110 * (1f - q)), 90, 180, 255));
+                              c.drawCircle(cx, cy, rr, p);
+                          }
+                      }
+                      c.save();
+                      float pulse = talking ? (1f + 0.025f * (float) Math.sin(tt * 5f)) : 1f;
+                      c.scale(pulse, pulse, cx, cy);
+                      p.setStyle(Paint.Style.FILL);
+                      p.setShader(cg);
+                      c.drawCircle(cx, cy, R * 1.7f, p);
+                      p.setShader(rg);
+                      c.drawCircle(cx, cy, R, p);
+                      p.setShader(null);
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeWidth(1.2f * dn);
+                      for (int k = 0; k < 5; k++) {
+                          c.save();
+                          c.rotate(tt * (12f + 4f * k) * (k % 2 == 0 ? 1f : -1f) + k * 36f, cx, cy);
+                          float ry = R * (0.25f + 0.13f * k);
+                          p.setColor(Color.argb(150, 150, 215, 255));
+                          c.drawOval(new RectF(cx - R * 0.9f, cy - ry, cx + R * 0.9f, cy + ry), p);
+                          c.restore();
+                      }
+                      p.setStyle(Paint.Style.FILL);
+                      for (int k = 0; k < 14; k++) {
+                          double a = k * 0.9 + tt * 0.3;
+                          float rad = R * (0.3f + 0.6f * ((k * 0.37f) % 1f));
+                          int al = (int) (120 + 120 * Math.sin(tt * 1.5 + k));
+                          p.setColor(Color.argb(Math.max(0, Math.min(255, al)), 170, 230, 255));
+                          c.drawCircle(cx + (float) (rad * Math.cos(a)), cy + (float) (rad * Math.sin(a)), 1.6f * dn, p);
+                      }
+                      p.setShader(core);
+                      c.drawCircle(cx, cy, R * 0.5f, p);
+                      p.setShader(null);
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeWidth(2f * dn);
+                      p.setColor(0x55FFFFFF);
+                      c.drawCircle(cx, cy, R, p);
+                      c.restore();
+                      postInvalidateOnAnimation();
+                  }
+              }
+
+              static class Swipe extends View {
+                  interface CB { void ans(); void dec(); }
+                  CB cb;
+                  final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  float dy = 0f, downY = 0f, startDy = 0f, ph = 0f;
+                  boolean drag = false;
+                  ValueAnimator pulse, back;
+
+                  Swipe(Context c) { super(c); }
+
+                  float dn() { return getResources().getDisplayMetrics().density; }
+                  float knobR() { return 36f * dn(); }
+                  float maxT() { return getHeight() / 2f - knobR() - 8f * dn(); }
+
+                  @Override
+                  protected void onAttachedToWindow() {
+                      super.onAttachedToWindow();
+                      pulse = ValueAnimator.ofFloat(0f, 1f);
+                      pulse.setDuration(1300);
+                      pulse.setRepeatCount(ValueAnimator.INFINITE);
+                      pulse.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                          public void onAnimationUpdate(ValueAnimator a) { ph = (Float) a.getAnimatedValue(); invalidate(); }
+                      });
+                      pulse.start();
+                  }
+
+                  @Override
+                  protected void onDetachedFromWindow() {
+                      super.onDetachedFromWindow();
+                      if (pulse != null) pulse.cancel();
+                      if (back != null) back.cancel();
+                  }
+
+                  @Override
+                  public boolean onTouchEvent(MotionEvent e) {
+                      float cy = getHeight() / 2f + dy;
+                      switch (e.getActionMasked()) {
+                          case MotionEvent.ACTION_DOWN:
+                              if (Math.abs(e.getY() - cy) < knobR() * 1.8f) {
+                                  drag = true;
+                                  downY = e.getY();
+                                  startDy = dy;
+                                  if (back != null) back.cancel();
+                                  if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                                  return true;
+                              }
+                              return false;
+                          case MotionEvent.ACTION_MOVE:
+                              if (drag) {
+                                  float m = maxT();
+                                  dy = Math.max(-m, Math.min(m, startDy + (e.getY() - downY)));
+                                  invalidate();
+                              }
+                              return true;
+                          case MotionEvent.ACTION_UP:
+                          case MotionEvent.ACTION_CANCEL:
+                              if (!drag) return true;
+                              drag = false;
+                              float m2 = maxT();
+                              if (dy <= -m2 * 0.55f) { if (cb != null) cb.ans(); }
+                              else if (dy >= m2 * 0.55f) { if (cb != null) cb.dec(); }
+                              back = ValueAnimator.ofFloat(dy, 0f);
+                              back.setDuration(260);
+                              back.setInterpolator(new android.view.animation.OvershootInterpolator(1.6f));
+                              back.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                                  public void onAnimationUpdate(ValueAnimator a) { dy = (Float) a.getAnimatedValue(); invalidate(); }
+                              });
+                              back.start();
+                              return true;
+                      }
+                      return true;
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      float dn = dn();
+                      int w = getWidth(), h = getHeight();
+                      float cx = w / 2f, cy = h / 2f + dy;
+                      p.setShader(null);
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(0x22FFFFFF);
+                      c.drawRoundRect(new RectF(cx - 44f * dn, 0f, cx + 44f * dn, h), 44f * dn, 44f * dn, p);
+                      p.setTextAlign(Paint.Align.CENTER);
+                      p.setTextSize(13f * dn);
+                      p.setColor(0xFFB8F5CF);
+                      c.drawText("Answer", cx, 24f * dn, p);
+                      p.setColor(0xFFFFB3AD);
+                      c.drawText("Decline", cx, h - 12f * dn, p);
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeCap(Paint.Cap.ROUND);
+                      p.setStrokeWidth(3f * dn);
+                      for (int k = 0; k < 3; k++) {
+                          float q = ((ph + k / 3f) % 1f);
+                          int al = (int) (255 * (1f - q) * 0.9f);
+                          float yy = h / 2f - knobR() - 14f * dn - k * 14f * dn;
+                          p.setColor(Color.argb(al, 120, 235, 170));
+                          c.drawLine(cx - 9f * dn, yy + 5f * dn, cx, yy - 3f * dn, p);
+                          c.drawLine(cx, yy - 3f * dn, cx + 9f * dn, yy + 5f * dn, p);
+                          float y2 = h / 2f + knobR() + 14f * dn + k * 14f * dn;
+                          p.setColor(Color.argb(al / 2, 255, 130, 120));
+                          c.drawLine(cx - 9f * dn, y2 - 5f * dn, cx, y2 + 3f * dn, p);
+                          c.drawLine(cx, y2 + 3f * dn, cx + 9f * dn, y2 - 5f * dn, p);
+                      }
+                      float m = maxT();
+                      float f = m <= 0 ? 0f : Math.max(0f, Math.min(1f, dy / m));
+                      int gr = 0xFF1FBF6A, rd = 0xFFE5453B;
+                      int col = Color.rgb((int) (Color.red(gr) + (Color.red(rd) - Color.red(gr)) * f), (int) (Color.green(gr) + (Color.green(rd) - Color.green(gr)) * f), (int) (Color.blue(gr) + (Color.blue(rd) - Color.blue(gr)) * f));
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(0x401FBF6A);
+                      c.drawCircle(cx, cy, knobR() + 8f * dn, p);
+                      p.setColor(col);
+                      c.drawCircle(cx, cy, knobR(), p);
+                      p.setColor(Color.WHITE);
+                      phone(c, cx, cy, 26f * dn, p, -40f + 135f * f);
+                  }
+              }
+
+              static class Btn extends View {
+                  interface CB { void tap(boolean on); }
+                  CB cb;
+                  final int type;
+                  final String label;
+                  boolean on = false;
+                  final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+                  Btn(Context c, int t, String l) { super(c); type = t; label = l; }
+
+                  @Override
+                  public boolean onTouchEvent(MotionEvent e) {
+                      switch (e.getActionMasked()) {
+                          case MotionEvent.ACTION_DOWN:
+                              animate().scaleX(0.9f).scaleY(0.9f).setDuration(90).start();
+                              return true;
+                          case MotionEvent.ACTION_UP:
+                              animate().scaleX(1f).scaleY(1f).setDuration(160).start();
+                              on = !on;
+                              invalidate();
+                              if (cb != null) cb.tap(on);
+                              return true;
+                          case MotionEvent.ACTION_CANCEL:
+                              animate().scaleX(1f).scaleY(1f).setDuration(160).start();
+                              return true;
+                      }
+                      return true;
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      float dn = getResources().getDisplayMetrics().density;
+                      float cx = getWidth() / 2f, cy = 34f * dn;
+                      p.setShader(null);
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(on ? 0xFFD6E4FF : 0x33FFFFFF);
+                      c.drawCircle(cx, cy, 34f * dn, p);
+                      p.setColor(on ? 0xFF0B1B33 : Color.WHITE);
+                      if (type == 0) speaker(c, cx, cy, 34f * dn, p, on);
+                      else mic(c, cx, cy, 34f * dn, p, on);
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(0xFFCFE0F5);
+                      p.setTextAlign(Paint.Align.CENTER);
+                      p.setTextSize(13f * dn);
+                      c.drawText(label, cx, 34f * dn * 2f + 22f * dn, p);
+                  }
+              }
+
+              static class EndBtn extends View {
+                  final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+                  EndBtn(Context c) { super(c); }
+
+                  @Override
+                  public boolean onTouchEvent(MotionEvent e) {
+                      switch (e.getActionMasked()) {
+                          case MotionEvent.ACTION_DOWN:
+                              animate().scaleX(0.92f).scaleY(0.92f).setDuration(90).start();
+                              return true;
+                          case MotionEvent.ACTION_UP:
+                              animate().scaleX(1f).scaleY(1f).setDuration(160).start();
+                              performClick();
+                              return true;
+                          case MotionEvent.ACTION_CANCEL:
+                              animate().scaleX(1f).scaleY(1f).setDuration(160).start();
+                              return true;
+                      }
+                      return true;
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      float dn = getResources().getDisplayMetrics().density;
+                      int w = getWidth(), h = getHeight();
+                      p.setShader(null);
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(0xFFE5453B);
+                      c.drawRoundRect(new RectF(0, 0, w, h), h / 2f, h / 2f, p);
+                      p.setColor(Color.WHITE);
+                      phone(c, w / 2f, h / 2f, 28f * dn, p, 95f);
+                  }
+              }
+          }
+          JARVISEOF
+          cat > app/src/main/java/com/rayyan/jarvis/CallReceiver.java <<'JARVISEOF'
+          package com.rayyan.jarvis;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Person;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.media.AudioAttributes;
+          import android.media.RingtoneManager;
+          import android.net.Uri;
+          import android.os.Build;
+          import org.json.JSONObject;
+
+          public class CallReceiver extends BroadcastReceiver {
+              static final int NID = 7001;
+              static final String CH = "jarvis_call_v1";
+              static final String CH2 = "jarvis_missed_v1";
+
+              @Override
+              public void onReceive(Context c, Intent i) {
+                  String a = i.getAction();
+                  if (a == null) return;
+                  if (Intent.ACTION_BOOT_COMPLETED.equals(a)) { CallStore.restoreAll(c); return; }
+                  String id = i.getStringExtra("id");
+                  if (id == null) return;
+                  if (CallStore.ACT_RING.equals(a)) ring(c, id, i.getIntExtra("att", 0));
+                  else if (CallStore.ACT_MISSED.equals(a)) missed(c, id);
+                  else if (CallStore.ACT_DECLINE.equals(a)) {
+                      NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+                      nm.cancel(NID);
+                      CallStore.remove(c, id);
+                  }
+              }
+
+              static void channels(NotificationManager nm) {
+                  try {
+                      NotificationChannel ch = new NotificationChannel(CH, "Jarvis call", NotificationManager.IMPORTANCE_HIGH);
+                      Uri rt = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+                      AudioAttributes aa = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build();
+                      ch.setSound(rt, aa);
+                      ch.enableVibration(true);
+                      ch.setVibrationPattern(new long[]{0, 800, 600, 800, 600, 800});
+                      ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                      nm.createNotificationChannel(ch);
+                      NotificationChannel m = new NotificationChannel(CH2, "Jarvis missed call", NotificationManager.IMPORTANCE_DEFAULT);
+                      nm.createNotificationChannel(m);
+                  } catch (Exception e) { }
+              }
+
+              static PendingIntent open(Context c, String id, boolean answer, int rc) {
+                  Intent i = new Intent(c, MainActivity.class);
+                  i.setAction(CallStore.ACT_RING);
+                  i.putExtra("cid", id);
+                  i.putExtra("answer", answer);
+                  i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  return PendingIntent.getActivity(c, rc, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+              }
+
+              static void ring(Context c, String id, int att) {
+                  JSONObject o = CallStore.get(c, id);
+                  if (o == null) return;
+                  NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+                  channels(nm);
+                  PendingIntent full = open(c, id, false, 11);
+                  PendingIntent ans = open(c, id, true, 12);
+                  Intent d = new Intent(c, CallReceiver.class);
+                  d.setAction(CallStore.ACT_DECLINE);
+                  d.putExtra("id", id);
+                  PendingIntent dec = PendingIntent.getBroadcast(c, 13, d, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                  Notification.Builder b = new Notification.Builder(c, CH)
+                      .setSmallIcon(android.R.drawable.sym_call_incoming)
+                      .setContentTitle("Jarvis")
+                      .setContentText("Incoming call")
+                      .setCategory(Notification.CATEGORY_CALL)
+                      .setOngoing(true)
+                      .setAutoCancel(false)
+                      .setVisibility(Notification.VISIBILITY_PUBLIC)
+                      .setContentIntent(full)
+                      .setFullScreenIntent(full, true)
+                      .setTimeoutAfter(40000);
+                  boolean styled = false;
+                  if (Build.VERSION.SDK_INT >= 31) {
+                      try {
+                          Person p = new Person.Builder().setName("Jarvis").setImportant(true).build();
+                          b.setStyle(Notification.CallStyle.forIncomingCall(p, dec, ans));
+                          styled = true;
+                      } catch (Exception e) { }
+                  }
+                  if (!styled) {
+                      b.addAction(new Notification.Action.Builder(android.R.drawable.sym_action_call, "Answer", ans).build());
+                      b.addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "Decline", dec).build());
+                  }
+                  Notification n = b.build();
+                  n.flags |= Notification.FLAG_INSISTENT;
+                  try { JarvisAccess.wake(c, 15000); } catch (Exception e) { }
+                  nm.notify(NID, n);
+                  long now = System.currentTimeMillis();
+                  CallStore.setAtt(c, id, att);
+                  if (att < 2) CallStore.schedule(c, id, now + 120000, CallStore.ACT_RING, att + 1);
+                  else CallStore.schedule(c, id, now + 45000, CallStore.ACT_MISSED, 0);
+              }
+
+              static void missed(Context c, String id) {
+                  NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+                  nm.cancel(NID);
+                  JSONObject o = CallStore.get(c, id);
+                  if (o == null) return;
+                  channels(nm);
+                  PendingIntent full = open(c, id, false, 11);
+                  Notification n = new Notification.Builder(c, CH2)
+                      .setSmallIcon(android.R.drawable.sym_call_missed)
+                      .setContentTitle("Jarvis ki call miss ho gayi")
+                      .setContentText(o.optString("msg", ""))
+                      .setContentIntent(full)
+                      .setAutoCancel(true)
+                      .build();
+                  nm.notify(NID + 1, n);
               }
           }
           JARVISEOF
@@ -915,6 +2031,7 @@ jobs:
                               String m = pending;
                               int c = dlgClicks;
                               pending = "";
+                              CallStore.failAfter();
                               if (m.equals("send") || m.equals("sendv") || m.equals("call") || m.equals("calldlg")) voice = null;
                               if (inst != null && !(m.equals("calldlg") && c > 0)) {
                                   String what = m.equals("calldlg") ? "Voice call ka option" : ((m.equals("send") || m.equals("sendv")) ? "Send ka button" : "Call ka button");
@@ -929,6 +2046,7 @@ jobs:
               }
 
               public static void sayVoice(long delay) {
+                  CallStore.fireAfter(delay + 900);
                   final byte[] v = voice;
                   final int r = voiceRate;
                   final boolean cm = voiceComm;
